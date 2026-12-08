@@ -316,6 +316,15 @@ qsa_score_blocks_kernel(const uint16_t* __restrict__ q_idx, const uint8_t* __res
     }
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+__device__ __forceinline__ uint32_t qsa_bf16x2_to_f16x2(uint32_t x) {
+    const float lo = fminf(fmaxf(__uint_as_float(x << 16), -65504.0f), 65504.0f);
+    const float hi = fminf(fmaxf(__uint_as_float(x & 0xffff0000u), -65504.0f), 65504.0f);
+    const __half2 h = __floats2half2_rn(lo, hi);
+    return *reinterpret_cast<const uint32_t*>(&h);
+}
+#endif
+
 __device__ __forceinline__ void stage_qsa_q_head(uint16_t* dst, const uint16_t* __restrict__ q_idx,
                                                  int m_base, int m, int q_heads, int h, int tid) {
 #pragma unroll
@@ -324,11 +333,21 @@ __device__ __forceinline__ void stage_qsa_q_head(uint16_t* dst, const uint16_t* 
         const int r = id >> 4;
         const int c = id & 15;
         const int mi = m_base + r;
-        const int bytes = mi < m ? 16 : 0;
         const int mi_safe = mi < m ? mi : (m - 1);
         const uint16_t* const src =
             q_idx + (static_cast<std::size_t>(mi_safe) * q_heads + h) * k_qsa_head_dim + c * 8;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        uint4 v = make_uint4(0u, 0u, 0u, 0u);
+        if (mi < m) {
+            const uint4 raw = __ldg(reinterpret_cast<const uint4*>(src));
+            v = make_uint4(qsa_bf16x2_to_f16x2(raw.x), qsa_bf16x2_to_f16x2(raw.y),
+                           qsa_bf16x2_to_f16x2(raw.z), qsa_bf16x2_to_f16x2(raw.w));
+        }
+        *reinterpret_cast<uint4*>(dst + swizzle_chunk<k_score_tc_dch>(r, c)) = v;
+#else
+        const int bytes = mi < m ? 16 : 0;
         cp_async16(dst + swizzle_chunk<k_score_tc_dch>(r, c), src, bytes);
+#endif
     }
     cp_async_commit();
 }
@@ -394,6 +413,18 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
                 raw = __ldg(reinterpret_cast<const uint4*>(
                     k_pool_fp8 + static_cast<std::size_t>(b) * k_qsa_head_dim + c * 16));
             }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+            *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
+                make_uint4(fp8x::e4m3x2_to_f16x2(raw.x & 0xFFFFu),
+                           fp8x::e4m3x2_to_f16x2(raw.x >> 16),
+                           fp8x::e4m3x2_to_f16x2(raw.y & 0xFFFFu),
+                           fp8x::e4m3x2_to_f16x2(raw.y >> 16));
+            *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c + 1)) =
+                make_uint4(fp8x::e4m3x2_to_f16x2(raw.z & 0xFFFFu),
+                           fp8x::e4m3x2_to_f16x2(raw.z >> 16),
+                           fp8x::e4m3x2_to_f16x2(raw.w & 0xFFFFu),
+                           fp8x::e4m3x2_to_f16x2(raw.w >> 16));
+#else
             *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
                 make_uint4(fp8x::e4m3x2_to_bf16x2(raw.x & 0xFFFFu),
                            fp8x::e4m3x2_to_bf16x2(raw.x >> 16),
@@ -404,6 +435,7 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
                            fp8x::e4m3x2_to_bf16x2(raw.z >> 16),
                            fp8x::e4m3x2_to_bf16x2(raw.w & 0xFFFFu),
                            fp8x::e4m3x2_to_bf16x2(raw.w >> 16));
+#endif
         }
 
         float total[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
@@ -420,8 +452,13 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
                     ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
                                               warp * 16 + (lane & 7) + ((lane >> 4) << 3),
                                               kk * 2 + ((lane >> 3) & 1)));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    mma_m16n8k16_f16(dot[0], qa, kb[0], kb[1]);
+                    mma_m16n8k16_f16(dot[1], qa, kb[2], kb[3]);
+#else
                     mma_m16n8k16_bf16(dot[0], qa, kb[0], kb[1]);
                     mma_m16n8k16_bf16(dot[1], qa, kb[2], kb[3]);
+#endif
                 }
 #pragma unroll
                 for (int nt = 0; nt < 2; ++nt) {
@@ -448,8 +485,13 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
                     ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
                                               warp * 16 + (lane & 7) + ((lane >> 4) << 3),
                                               kk * 2 + ((lane >> 3) & 1)));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    mma_m16n8k16_f16(dot[0], qa, kb[0], kb[1]);
+                    mma_m16n8k16_f16(dot[1], qa, kb[2], kb[3]);
+#else
                     mma_m16n8k16_bf16(dot[0], qa, kb[0], kb[1]);
                     mma_m16n8k16_bf16(dot[1], qa, kb[2], kb[3]);
+#endif
                 }
 #pragma unroll
                 for (int nt = 0; nt < 2; ++nt) {
@@ -490,11 +532,21 @@ __device__ __forceinline__ void stage_qsa_q_head_64(uint16_t* dst,
         const int r = id >> 4;
         const int c = id & 15;
         const int mi = m_base + r;
-        const int bytes = mi < m ? 16 : 0;
         const int mi_safe = mi < m ? mi : (m - 1);
         const uint16_t* const src =
             q_idx + (static_cast<std::size_t>(mi_safe) * q_heads + h) * k_qsa_head_dim + c * 8;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        uint4 v = make_uint4(0u, 0u, 0u, 0u);
+        if (mi < m) {
+            const uint4 raw = __ldg(reinterpret_cast<const uint4*>(src));
+            v = make_uint4(qsa_bf16x2_to_f16x2(raw.x), qsa_bf16x2_to_f16x2(raw.y),
+                           qsa_bf16x2_to_f16x2(raw.z), qsa_bf16x2_to_f16x2(raw.w));
+        }
+        *reinterpret_cast<uint4*>(dst + swizzle_chunk<k_score_tc_dch>(r, c)) = v;
+#else
+        const int bytes = mi < m ? 16 : 0;
         cp_async16(dst + swizzle_chunk<k_score_tc_dch>(r, c), src, bytes);
+#endif
     }
     cp_async_commit();
 }
@@ -551,6 +603,18 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
             raw = __ldg(reinterpret_cast<const uint4*>(
                 k_pool_fp8 + static_cast<std::size_t>(b) * k_qsa_head_dim + c * 16));
         }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
+            make_uint4(fp8x::e4m3x2_to_f16x2(raw.x & 0xFFFFu),
+                       fp8x::e4m3x2_to_f16x2(raw.x >> 16),
+                       fp8x::e4m3x2_to_f16x2(raw.y & 0xFFFFu),
+                       fp8x::e4m3x2_to_f16x2(raw.y >> 16));
+        *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c + 1)) =
+            make_uint4(fp8x::e4m3x2_to_f16x2(raw.z & 0xFFFFu),
+                       fp8x::e4m3x2_to_f16x2(raw.z >> 16),
+                       fp8x::e4m3x2_to_f16x2(raw.w & 0xFFFFu),
+                       fp8x::e4m3x2_to_f16x2(raw.w >> 16));
+#else
         *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
             make_uint4(fp8x::e4m3x2_to_bf16x2(raw.x & 0xFFFFu),
                        fp8x::e4m3x2_to_bf16x2(raw.x >> 16),
@@ -561,6 +625,7 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
                        fp8x::e4m3x2_to_bf16x2(raw.z >> 16),
                        fp8x::e4m3x2_to_bf16x2(raw.w & 0xFFFFu),
                        fp8x::e4m3x2_to_bf16x2(raw.w >> 16));
+#endif
     }
 
     cp_async_wait<0>();
@@ -590,8 +655,13 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
                 ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
                                           wn * 32 + nt2 * 16 + (lane & 7) + ((lane >> 4) << 3),
                                           kk * 2 + ((lane >> 3) & 1)));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                mma_m16n8k16_f16(dot[nt2 * 2 + 0], qa, kb[0], kb[1]);
+                mma_m16n8k16_f16(dot[nt2 * 2 + 1], qa, kb[2], kb[3]);
+#else
                 mma_m16n8k16_bf16(dot[nt2 * 2 + 0], qa, kb[0], kb[1]);
                 mma_m16n8k16_bf16(dot[nt2 * 2 + 1], qa, kb[2], kb[3]);
+#endif
             }
         }
 #pragma unroll

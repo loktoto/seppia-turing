@@ -20,17 +20,25 @@ __host__ __device__ constexpr int tile_words() noexcept {
 }
 
 __device__ __forceinline__ uint32_t ld_stream_u32(const uint32_t* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     uint32_t r;
     asm volatile("ld.global.nc.L1::no_allocate.u32 %0, [%1];" : "=r"(r) : "l"(p));
     return r;
+#else
+    return __ldg(p);
+#endif
 }
 
 __device__ __forceinline__ uint2 ld_stream_u32x2(const uint32_t* p) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     uint2 r;
     asm volatile("ld.global.nc.L1::no_allocate.v2.u32 {%0, %1}, [%2];"
                  : "=r"(r.x), "=r"(r.y)
                  : "l"(p));
     return r;
+#else
+    return __ldg(reinterpret_cast<const uint2*>(p));
+#endif
 }
 
 __device__ __forceinline__ uint32_t lop3_mcg(uint32_t x) {

@@ -54,15 +54,20 @@ __device__ __forceinline__ float dot_bf16x2_bf16x2(const uint32_t (&w_bf16x2)[4]
 
 // Bit-places E4M3 into BF16 (val * 2^-120, subnormals preserved); FMA by 2^120 (+ -0.0) is exact.
 __device__ __forceinline__ uint32_t e4m3x2_to_bf16x2_perm(uint32_t word, uint32_t perm) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    const uint32_t w = __byte_perm(word, 0u, perm);
+    return fp8x::e4m3x2_to_bf16x2((w & 0xFFu) | ((w >> 8) & 0xFF00u));
+#else
     const uint32_t w = __byte_perm(word, 0u, perm);
     const uint32_t b = ((w << 4) & 0x07F007F0u) | ((w << 8) & 0x80008000u);
     uint32_t r;
     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(b), "r"(0x7B807B80u), "r"(0x80008000u));
     return r;
+#endif
 }
 
 __device__ __forceinline__ uint32_t e4m3_lo_to_bf16x2(uint32_t word) {
-#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT
+#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
     return fp8x::e4m3x2_to_bf16x2(word & 0xFFFFu);
 #else
     return e4m3x2_to_bf16x2_perm(word, 0x4140u);
@@ -70,7 +75,7 @@ __device__ __forceinline__ uint32_t e4m3_lo_to_bf16x2(uint32_t word) {
 }
 
 __device__ __forceinline__ uint32_t e4m3_hi_to_bf16x2(uint32_t word) {
-#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT
+#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
     return fp8x::e4m3x2_to_bf16x2(word >> 16);
 #else
     return e4m3x2_to_bf16x2_perm(word, 0x4342u);
@@ -1112,26 +1117,24 @@ __device__ __forceinline__ void mma_q6k_smem_block(
         const float dsb1 =
             d_b * static_cast<float>(reinterpret_cast<const int8_t*>(pb + 192)[2 * sb + 1]);
         {
-            const uint32_t a_op[4] = {wa0, wb0, 0u, 0u};
             const uint32_t bx =
                 (rg < M)
                     ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
                     : 0u;
             int32_t d_int[4] = {0, 0, 0, 0};
-            mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+            mma_m16n8k16_s8(d_int, wa0, wb0, bx);
             acc[0] = fmaf(dsa0 * xd0, static_cast<float>(d_int[0]), acc[0]);
             acc[1] = fmaf(dsa0 * xd1, static_cast<float>(d_int[1]), acc[1]);
             acc[2] = fmaf(dsb0 * xd0, static_cast<float>(d_int[2]), acc[2]);
             acc[3] = fmaf(dsb0 * xd1, static_cast<float>(d_int[3]), acc[3]);
         }
         {
-            const uint32_t a_op[4] = {wa1, wb1, 0u, 0u};
             const uint32_t bx =
                 (rg < M) ? static_cast<uint32_t>(
                                __ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
                          : 0u;
             int32_t d_int[4] = {0, 0, 0, 0};
-            mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+            mma_m16n8k16_s8(d_int, wa1, wb1, bx);
             acc[0] = fmaf(dsa1 * xd0, static_cast<float>(d_int[0]), acc[0]);
             acc[1] = fmaf(dsa1 * xd1, static_cast<float>(d_int[1]), acc[1]);
             acc[2] = fmaf(dsb1 * xd0, static_cast<float>(d_int[2]), acc[2]);

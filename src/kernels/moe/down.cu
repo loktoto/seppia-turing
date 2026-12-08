@@ -697,7 +697,7 @@ void launch_down_q4_fast(const uint16_t* act_bf16, int m, const int32_t* idx, co
                                   dim3(256), 0, stream, enable_pdl, act_bf16, idx, wts, w, conv_w,
                                   conv_state, out_f32, conv_hist_f32));
         }
-    } else if (kF == weights::ExpertFormat::q4_k && m >= 4 && facts.cc() >= 80) {
+    } else if (kF == weights::ExpertFormat::q4_k && m >= 4 && facts.cc() >= 75) {
         if constexpr (kF == weights::ExpertFormat::q4_k) {
             const int nslots = m * k_topk;
             const std::size_t total_blks = static_cast<std::size_t>(nslots) * (kI / 32);

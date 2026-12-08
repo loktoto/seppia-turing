@@ -1337,8 +1337,17 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
         moe_host::reserve_bytes(non_expert_bytes, kv_est_bytes(ctx_est), cfg.enable_spec);
 
     const int min_slots = std::min(experts, kernels::moe::k_max_decode_m * model.top_k);
+    const std::size_t pin_limit = os::host_pin_limit_bytes();
+    const std::size_t avail_ram = os::ram_available_bytes();
+    const std::size_t pin_headroom = os::host_pin_headroom_bytes();
+    const std::size_t usable_ram = avail_ram > pin_headroom ? avail_ram - pin_headroom : 0;
+    const std::size_t pin_cap_lim =
+        pin_limit > (std::size_t{2} << 30) ? pin_limit - (std::size_t{2} << 30) : pin_limit;
+    const std::size_t max_pin_bytes =
+        std::min(pin_cap_lim, usable_ram > (std::size_t{1} << 30) ? usable_ram - (std::size_t{1} << 30)
+                                                                  : usable_ram);
     moe_host::Plan p = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
-                                      cfg.vram_budget_bytes, cfg.moe_host_bytes);
+                                      cfg.vram_budget_bytes, cfg.moe_host_bytes, max_pin_bytes);
     bool elastic_full = false;
     if (kv_grow_active && p.cache_layers == 0 && p.host_layers == 0 &&
         !cfg.moe_host_bytes.has_value()) {
