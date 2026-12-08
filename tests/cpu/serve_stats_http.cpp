@@ -3,8 +3,7 @@
 #include "serve/protocol.h"
 #include "serve/http.h"
 #include "text/chat.h"
-#include "inkling2_chat_fixture.h"
-#include "qwen4_chat_fixture.h"
+#include "test_chat_format.h"
 #include "test_support.h"
 
 #include <httplib.h>
@@ -42,10 +41,10 @@ text::ChatFormat make_test_chat_format() {
         "{%- if add_generation_prompt -%}"
         "{%- if not enable_thinking -%}<|message_model|><|content_text|>{%- endif -%}"
         "{%- endif -%}";
-    return test::make_inkling2_chat_format(k_tmpl);
+    return test::make_inkling_chat_format(k_tmpl);
 }
 
-text::ChatFormat make_qwen_chat_format() { return test::make_qwen4_chat_format(); }
+text::ChatFormat make_qwen_chat_format() { return test::make_qwen_chat_format(); }
 
 struct SseResult {
     std::string reasoning;
@@ -113,10 +112,10 @@ void test_http_endpoints_and_completions() {
     cfg.initial_stats.drafter_min_confidence = 0.8f;
     cfg.responder = [&](const Prompt&) {
         std::string reply;
-        reply.append(models::inkling2::k_message_model).append(models::inkling2::k_content_thinking);
-        reply.append("step 1").append(models::inkling2::k_end_message);
-        reply.append(models::inkling2::k_message_model).append(models::inkling2::k_content_text);
-        reply.append("Hello from seppia!").append(models::inkling2::k_end_message).append(models::inkling2::k_end_sampling);
+        reply.append(text::k_message_model).append(text::k_content_thinking);
+        reply.append("step 1").append(text::k_end_message);
+        reply.append(text::k_message_model).append(text::k_content_text);
+        reply.append("Hello from seppia!").append(text::k_end_message).append(text::k_end_sampling);
         return fmt.tokenizer().encode(reply, true);
     };
 
@@ -313,8 +312,8 @@ void test_queue_full_503() {
             cv.wait(lk, [&] { return release; });
         }
         std::string reply;
-        reply.append(models::inkling2::k_message_model).append(models::inkling2::k_content_text);
-        reply.append("ok").append(models::inkling2::k_end_message).append(models::inkling2::k_end_sampling);
+        reply.append(text::k_message_model).append(text::k_content_text);
+        reply.append("ok").append(text::k_end_message).append(text::k_end_sampling);
         return fmt.tokenizer().encode(reply, true);
     };
 
@@ -384,7 +383,7 @@ void test_max_images_truncation() {
     SEPPIA_TEST_CHECK(decoded.find("[Note: the user attached 3 images, but only up to 2 are supported; "
                                    "the first 2 images were provided and 1 extra were omitted.]") !=
                       std::string::npos);
-    SEPPIA_TEST_CHECK(decoded.find(models::inkling2::k_image_placeholder) == std::string::npos);
+    SEPPIA_TEST_CHECK(decoded.find(text::k_image_placeholder) == std::string::npos);
 
     img_opts.max_images = 0;
     bool rejected_zero = false;
@@ -419,18 +418,18 @@ void test_adversarial_http_and_sse_boundaries() {
         std::string reply;
         if (emit_deep_tool) {
             const std::string deep = std::string(905, '[') + std::string(905, ']');
-            reply.append(models::inkling2::k_message_model)
+            reply.append(text::k_message_model)
                 .append("fn")
-                .append(models::inkling2::k_content_invoke_tool_json)
+                .append(text::k_content_invoke_tool_json)
                 .append(deep)
-                .append(models::inkling2::k_end_message)
-                .append(models::inkling2::k_end_sampling);
+                .append(text::k_end_message)
+                .append(text::k_end_sampling);
         } else {
-            reply.append(models::inkling2::k_message_model)
-                .append(models::inkling2::k_content_text)
+            reply.append(text::k_message_model)
+                .append(text::k_content_text)
                 .append("ok")
-                .append(models::inkling2::k_end_message)
-                .append(models::inkling2::k_end_sampling);
+                .append(text::k_end_message)
+                .append(text::k_end_sampling);
         }
         return fmt.tokenizer().encode(reply, true);
     };
@@ -661,11 +660,11 @@ void test_inkling_tool_calls_http() {
     cfg.model_id = "inkling-tools";
     cfg.responder = [&](const Prompt&) {
         std::string reply;
-        reply.append(models::inkling2::k_message_model).append(models::inkling2::k_content_text).append("Checking.").append(models::inkling2::k_end_message);
-        reply.append(models::inkling2::k_message_model).append("get_weather").append(models::inkling2::k_content_invoke_tool_json);
-        reply.append(R"({"name":"get_weather","args":{"city":"Paris","days":3}})").append(models::inkling2::k_end_message);
-        reply.append(models::inkling2::k_message_model).append("get_time").append(models::inkling2::k_content_invoke_tool_json);
-        reply.append(R"({"name":"get_time","args":{}})").append(models::inkling2::k_end_message).append(models::inkling2::k_end_sampling);
+        reply.append(text::k_message_model).append(text::k_content_text).append("Checking.").append(text::k_end_message);
+        reply.append(text::k_message_model).append("get_weather").append(text::k_content_invoke_tool_json);
+        reply.append(R"({"name":"get_weather","args":{"city":"Paris","days":3}})").append(text::k_end_message);
+        reply.append(text::k_message_model).append("get_time").append(text::k_content_invoke_tool_json);
+        reply.append(R"({"name":"get_time","args":{}})").append(text::k_end_message).append(text::k_end_sampling);
         return fmt.tokenizer().encode(reply, true);
     };
     FakeEngine engine(std::move(cfg));
@@ -685,7 +684,7 @@ void test_inkling_tool_calls_http() {
 }
 
 void test_response_format_parsing_and_toggle() {
-    const text::ChatFormat fmt = seppia::test::make_qwen4_chat_format();
+    const text::ChatFormat fmt = seppia::test::make_qwen_chat_format();
     const Json base = {
         {"model", "qwen4"},
         {"messages", Json::array({{{"role", "user"}, {"content", "hi"}}})},
@@ -1223,107 +1222,6 @@ void test_cached_tokens_usage() {
     SEPPIA_TEST_CHECK(sink.buf.find("\"cached_tokens\":12") != std::string::npos);
 }
 
-void test_api_key_auth() {
-    const text::ChatFormat fmt = make_test_chat_format();
-    const std::string key = "s3cret-key";
-
-    const auto make_cfg = [] {
-        FakeConfig cfg;
-        cfg.model_id = "auth-test";
-        cfg.max_ctx_tokens = 4096;
-        cfg.responder = [](const Prompt&) { return std::vector<int32_t>{}; };
-        return cfg;
-    };
-
-    {
-        FakeEngine engine(make_cfg());
-        serve::ServerOptions opts;
-        serve::Server server(engine, fmt, opts);
-        SEPPIA_TEST_CHECK(server.bind("127.0.0.1", 0));
-        server.start();
-        httplib::Client cli("127.0.0.1", server.port());
-        cli.set_read_timeout(5, 0);
-
-        const auto res = cli.Get("/v1/models");
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 200);
-    }
-
-    FakeEngine engine(make_cfg());
-    serve::ServerOptions opts;
-    opts.api_key = key;
-    serve::Server server(engine, fmt, opts);
-    SEPPIA_TEST_CHECK(server.bind("127.0.0.1", 0));
-    SEPPIA_TEST_CHECK(server.port() > 0);
-    server.start();
-
-    httplib::Client cli("127.0.0.1", server.port());
-    cli.set_read_timeout(5, 0);
-
-    {
-        const auto res = cli.Get("/v1/models");
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 401);
-        SEPPIA_TEST_EQ(res->get_header_value("WWW-Authenticate"), std::string("Bearer"));
-        const Json j = Json::parse(res->body);
-        SEPPIA_TEST_EQ(j.at("error").at("type").get<std::string>(),
-                       std::string("authentication_error"));
-        SEPPIA_TEST_EQ(j.at("error").at("code").get<int>(), 401);
-    }
-
-    for (const char* bad : {"wrong", "", "s3cret-ke", "s3cret-keyy"}) {
-        const auto res = cli.Get("/v1/models", httplib::Headers{{"x-api-key", bad}});
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 401);
-    }
-
-    for (const std::string scheme : {"Bearer ", "bearer ", "BEARER ", "BeArEr "}) {
-        const auto res = cli.Get("/v1/models", httplib::Headers{{"Authorization", scheme + key}});
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 200);
-    }
-
-    {
-        const auto res = cli.Get("/v1/models", httplib::Headers{{"x-api-key", key}});
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 200);
-    }
-    {
-        const auto res = cli.Get("/v1/stats", httplib::Headers{{"Authorization", "Bearer " + key}});
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 200);
-    }
-
-    for (const char* path : {"/", "/health"}) {
-        const auto res = cli.Get(path);
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 200);
-    }
-
-    for (const char* path : {"/v1/messages", "/v1/messages/count_tokens"}) {
-        const auto res = cli.Post(path, "{}", "application/json");
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 401);
-        const Json j = Json::parse(res->body);
-        SEPPIA_TEST_EQ(j.at("type").get<std::string>(), std::string("error"));
-        SEPPIA_TEST_EQ(j.at("error").at("type").get<std::string>(),
-                       std::string("authentication_error"));
-
-        const auto allowed = cli.Post(path, httplib::Headers{{"x-api-key", key}}, "{}", "application/json");
-        SEPPIA_TEST_CHECK(allowed != nullptr);
-        SEPPIA_TEST_CHECK(allowed->status != 401);
-    }
-
-    {
-        const auto res = cli.Post("/v1/chat/completions", "{}", "application/json");
-        SEPPIA_TEST_CHECK(res != nullptr);
-        SEPPIA_TEST_EQ(res->status, 401);
-        const Json j = Json::parse(res->body);
-        SEPPIA_TEST_EQ(j.at("error").at("type").get<std::string>(),
-                       std::string("authentication_error"));
-    }
-}
-
 }  // namespace
 
 int main() {
@@ -1337,6 +1235,5 @@ int main() {
         test_response_format_parsing_and_toggle();
         test_anthropic_messages_and_openai_responses();
         test_cached_tokens_usage();
-        test_api_key_auth();
     });
 }

@@ -281,21 +281,9 @@ void ChatService::handle_protocol(const httplib::Request& req, httplib::Response
         const ParseOptions opts{.structured_outputs = structured_outputs_, .check_room = true};
         parsed = parse_request(chat_body, fmt_, max_model_len_, sampling_defaults_, image_options_,
                                opts);
-        std::shared_ptr<TokenConstraint> inner_constraint;
         if (parsed.response_format.is_constrained()) {
-            inner_constraint =
+            parsed.sampling.constraint =
                 grammar_.create_constraint(parsed.response_format, parsed.prefill_ids);
-        } else if (parsed.tool_choice.is_constrained()) {
-            inner_constraint = grammar_.create_tool_constraint(
-                parsed.tool_choice, parsed.tools, parsed.parallel_tool_calls,
-                parsed.enable_thinking, parsed.prefill_ids);
-        }
-        if (parsed.enable_thinking && parsed.thinking_budget_tokens.has_value() &&
-            *parsed.thinking_budget_tokens < parsed.max_new_tokens) {
-            parsed.sampling.constraint = grammar_.wrap_thinking_budget(
-                *parsed.thinking_budget_tokens, parsed.prefill_ids, std::move(inner_constraint));
-        } else {
-            parsed.sampling.constraint = std::move(inner_constraint);
         }
     } catch (const BadRequest& e) {
         send_protocol_error(res, protocol, e.status, e.what(), e.param);
@@ -304,8 +292,7 @@ void ChatService::handle_protocol(const httplib::Request& req, httplib::Response
         send_protocol_error(res, protocol, 400, e.what(), e.param);
         return;
     } catch (const text::GrammarError& e) {
-        const char* param = parsed.tool_choice.is_constrained() ? "tool_choice" : "response_format";
-        send_protocol_error(res, protocol, 400, e.what(), param);
+        send_protocol_error(res, protocol, 400, e.what(), "response_format");
         return;
     } catch (const std::exception& e) {
         log::error(std::string("completions error: ") + e.what());
@@ -323,13 +310,6 @@ void ChatService::handle_protocol(const httplib::Request& req, httplib::Response
 
 void ChatService::complete(const httplib::Request& req, httplib::Response& res, ChatRequest request,
                            ApiProtocol protocol) {
-    text::StreamOptions stream_opts;
-    stream_opts.stop = std::move(request.stop);
-    stream_opts.accumulate = !request.stream;
-    stream_opts.parallel_tool_calls = request.parallel_tool_calls;
-    stream_opts.tools = std::move(request.tools);
-    text::StreamParser parser = fmt_.parser(request.prefill_ids, std::move(stream_opts));
-
     auto job = std::make_shared<Job>(std::move(request.prompt_ids), request.max_new_tokens,
                                      request.sampling, std::move(request.images));
     if (!scheduler_.submit(job)) {
@@ -337,6 +317,12 @@ void ChatService::complete(const httplib::Request& req, httplib::Response& res, 
         send_protocol_error(res, protocol, 503, "server busy: request queue is full");
         return;
     }
+
+    text::StreamOptions stream_opts;
+    stream_opts.stop = std::move(request.stop);
+    stream_opts.accumulate = !request.stream;
+    stream_opts.tools = std::move(request.tools);
+    text::StreamParser parser = fmt_.parser(request.prefill_ids, std::move(stream_opts));
     auto x = std::make_shared<Exchange>(std::move(job), std::move(parser), request.stream,
                                         request.include_usage, protocol);
 
@@ -398,8 +384,7 @@ void ChatService::complete(const httplib::Request& req, httplib::Response& res, 
                         writer->fail(*ex.failure, ex.parser.num_tokens());
                     } else {
                         writer->finish(ex.parser.finish_reason(), ex.parser.stop_sequence(),
-                                       ex.parser.num_tokens(), ex.job->reused_tokens(),
-                                       ex.parser.reasoning_tokens());
+                                       ex.parser.num_tokens(), ex.job->reused_tokens());
                     }
                 } catch (const ClientDisconnected&) {
                     return false;

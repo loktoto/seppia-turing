@@ -1,8 +1,7 @@
 #include "text/chat.h"
 #include "text/tokenizer.h"
 #include "text/unicode.h"
-#include "inkling2_chat_fixture.h"
-#include "qwen4_chat_fixture.h"
+#include "test_chat_format.h"
 #include "test_support.h"
 
 #include <nlohmann/json.hpp>
@@ -17,14 +16,13 @@
 namespace {
 
 using namespace seppia::text;
-using namespace seppia::models::inkling2;
 using Json = nlohmann::json;
 
 ChatFormat make_test_format() {
-    return seppia::test::make_inkling2_chat_format("{{ messages[0].content }}");
+    return seppia::test::make_inkling_chat_format("{{ messages[0].content }}");
 }
 
-ChatFormat make_qwen_format() { return seppia::test::make_qwen4_chat_format(); }
+ChatFormat make_qwen_format() { return seppia::test::make_qwen_chat_format(); }
 
 std::vector<int32_t> raw_bytes_to_ids(std::string_view bytes) {
     std::vector<int32_t> ids;
@@ -633,76 +631,6 @@ void test_inkling_tool_edges(const ChatFormat& fmt) {
     SEPPIA_TEST_EQ(*r.finish_reason, "tool_calls");
 }
 
-
-void test_custom_chat_dialect() {
-    static constexpr ChatDialect k_custom{
-        .name = "custom_bot",
-        .framing = ChatFraming::structured_header,
-        .effort_policy = EffortPolicy::passthrough,
-        .strip_generation_tags = false,
-        .require_template = false,
-        .add_generation_prompt = false,
-        .normalize_content_parts = false,
-        .trim_stream_text = false,
-        .probe_token = "<|bot|>",
-        .probe_token_alt = {},
-        .turn_open = "<|bot|>",
-        .turn_close = "<|fin|>",
-        .text_channel = "<|say|>",
-        .thinking_channel = "<|plan|>",
-        .tool_json_channel = {},
-        .tool_text_channel = {},
-        .tool_error_channel = {},
-        .think_open = "<think>",
-        .think_close = "</think>",
-        .tool_open = {},
-        .tool_close = {},
-        .required_stops = {"<|halt|>"},
-        .optional_stops = {},
-        .grammar_hard_stops = {"<|halt|>"},
-        .image_placeholder = "<|pic|>",
-        .fallback_image_placeholder_id = 999,
-    };
-
-    const std::array<std::string_view, 6> specials = {
-        "<|bot|>", "<|fin|>", "<|say|>", "<|plan|>", "<|halt|>", "<|pic|>",
-    };
-    const std::array<ChatDialect, 3> candidates = {
-        seppia::models::inkling2::chat_dialect(),
-        seppia::models::qwen4::chat_dialect(),
-        k_custom,
-    };
-
-    const Tokenizer tok = Tokenizer::from_json(seppia::test::make_byte_tokenizer_json(specials));
-    const ChatDialect* matched = ChatFormat::match_dialect(tok, candidates);
-    SEPPIA_TEST_CHECK(matched != nullptr);
-    SEPPIA_TEST_EQ(matched->name, std::string_view("custom_bot"));
-
-    const ChatFormat fmt = ChatFormat::from_parts(tok, "{{ messages[0].content }}", candidates);
-    SEPPIA_TEST_EQ(fmt.dialect().name, std::string_view("custom_bot"));
-    SEPPIA_TEST_EQ(fmt.image_placeholder_id(), *fmt.tokenizer().token_id("<|pic|>"));
-
-    ChatOptions opts;
-    opts.enable_thinking = false;
-    const RenderedPrompt rendered =
-        fmt.render(nlohmann::ordered_json{{{"role", "user"}, {"content", "ping"}}}, nullptr, opts);
-    SEPPIA_TEST_EQ(rendered.text, std::string("ping<|bot|><|say|>"));
-    SEPPIA_TEST_CHECK(rendered.prefill_ids == fmt.no_thinking_prefill());
-
-    const auto spec = fmt.grammar_spec();
-    SEPPIA_TEST_CHECK(spec.trigger_token.has_value());
-    SEPPIA_TEST_EQ(*spec.trigger_token, *fmt.tokenizer().token_id("<|say|>"));
-    SEPPIA_TEST_CHECK(spec.soft_stop_token.has_value());
-    SEPPIA_TEST_EQ(*spec.soft_stop_token, *fmt.tokenizer().token_id("<|fin|>"));
-
-    const auto ids = fmt.tokenizer().encode("<|bot|><|plan|>hmm<|fin|><|bot|><|say|>pong<|fin|><|halt|>", true);
-    const Completion c = fmt.parse(ids);
-    SEPPIA_TEST_EQ(c.reasoning_content, std::string("hmm"));
-    SEPPIA_TEST_EQ(c.content, std::string("pong"));
-    SEPPIA_TEST_CHECK(c.finish_reason.has_value());
-    SEPPIA_TEST_EQ(*c.finish_reason, std::string("stop"));
-}
-
 }  // namespace
 
 int main() {
@@ -722,6 +650,5 @@ int main() {
         test_qwen_fallbacks(qwen);
         test_qwen_text(qwen);
         test_qwen_render(qwen);
-        test_custom_chat_dialect();
     });
 }

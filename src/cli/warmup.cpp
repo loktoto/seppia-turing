@@ -3,7 +3,6 @@
 #include "cli/warm.h"
 #include "core/host/os.h"
 #include "seppia/engine.h"
-#include "models/common/registry.h"
 #include "text/chat.h"
 
 #include <algorithm>
@@ -87,7 +86,7 @@ int warmup(int argc, char** argv) {
     try {
         warm::Plan plan = messages.empty() ? warm::preset(preset) : warm::load(messages);
         if (ap.given("--effort")) plan.effort = effort;
-        const text::ChatFormat fmt = models::load_chat_format(ef.model);
+        const text::ChatFormat fmt = text::ChatFormat::load(ef.model);
         const std::vector<int32_t> ids = warm::prefix(fmt, plan);
         const std::string label = messages.empty() ? preset : messages;
         std::printf("warmup: %s  %zu tokens  %zu tools  prefix %s\n", label.c_str(), ids.size(),

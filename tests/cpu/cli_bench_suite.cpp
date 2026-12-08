@@ -1,7 +1,7 @@
 #include "cli/bench_suite.h"
 #include "core/host/os.h"
 #include "engine/host/fake.h"
-#include "inkling2_chat_fixture.h"
+#include "test_chat_format.h"
 #include "test_support.h"
 
 #include <nlohmann/json.hpp>
@@ -30,7 +30,7 @@ text::ChatFormat make_test_chat_format() {
         "{%- endif -%}"
         "{%- endfor -%}"
         "{%- if add_generation_prompt -%}<|message_model|><|content_text|>{%- endif -%}";
-    return test::make_inkling2_chat_format(k_tmpl);
+    return test::make_inkling_chat_format(k_tmpl);
 }
 
 void write_text_file(const std::filesystem::path& path, std::string_view body) {
@@ -187,8 +187,8 @@ void test_runner_with_fake_engine() {
     cfg.initial_stats.vram_used_bytes = std::size_t{12} * 1024 * 1024 * 1024ULL;
     cfg.responder = [&](const Prompt&) {
         std::string reply;
-        reply.append(models::inkling2::k_message_model).append(models::inkling2::k_content_text);
-        reply.append("The correct answer is (B).").append(models::inkling2::k_end_message);
+        reply.append(text::k_message_model).append(text::k_content_text);
+        reply.append("The correct answer is (B).").append(text::k_end_message);
         return fmt.tokenizer().encode(reply, true);
     };
     FakeEngine engine(std::move(cfg));

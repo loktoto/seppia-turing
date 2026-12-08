@@ -1,8 +1,6 @@
 #include "serve/http.h"
 
 #include "core/host/log.h"
-#include "serve/auth.h"
-#include "serve/protocol.h"
 #include "serve/web_ui.h"
 
 #include <httplib.h>
@@ -13,10 +11,7 @@
 #endif
 
 #include <exception>
-#include <locale>
-#include <mutex>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -47,21 +42,6 @@ void configure_socket(socket_t sock) noexcept {
 #endif
 }
 
-void warm_ctype_cache() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        const auto warm = [](const std::locale& loc) {
-            const auto& ct = std::use_facet<std::ctype<char>>(loc);
-            for (int c = 0; c < 256; ++c) {
-                (void)ct.narrow(static_cast<char>(c), '\0');
-                (void)ct.widen(static_cast<char>(c));
-            }
-        };
-        warm(std::locale::classic());
-        warm(std::locale());
-    });
-}
-
 std::string route_path(const httplib::Request& req) {
     std::string path = req.target.substr(0, req.target.find('?'));
     while (path.size() > 1 && path.back() == '/') path.pop_back();
@@ -72,14 +52,11 @@ std::string route_path(const httplib::Request& req) {
 
 struct Server::Impl {
     Impl(Engine& engine, const text::ChatFormat& fmt, ServerOptions options)
-        : api_key(std::move(options.api_key)),
-          cors_origin(std::move(options.cors_origin)),
-          chat(engine, fmt, std::move(options)) {
-        warm_ctype_cache();
+        : chat(engine, fmt, std::move(options)) {
         http.new_task_queue = [] { return new httplib::ThreadPool(8, 1024); };
         http.set_socket_options(configure_socket);
-        http.set_exception_handler([this](const httplib::Request&, httplib::Response& res,
-                                          std::exception_ptr ep) {
+        http.set_exception_handler([](const httplib::Request&, httplib::Response& res,
+                                      std::exception_ptr ep) {
             std::string msg = "internal server error";
             try {
                 if (ep) std::rethrow_exception(ep);
@@ -88,7 +65,6 @@ struct Server::Impl {
             } catch (...) {
             }
             log::error(msg);
-            apply_cors(res);
             send_json(res, 500, error_body(500, msg));
         });
         register_routes();
@@ -96,57 +72,13 @@ struct Server::Impl {
 
     ~Impl() { stop(); }
 
-    void apply_cors(httplib::Response& res) const {
-        if (!cors_origin.empty()) {
-            res.set_header("Access-Control-Allow-Origin", cors_origin);
-        }
-    }
-
-    void handle_options(const httplib::Request&, httplib::Response& res) const {
-        if (cors_origin.empty()) {
-            res.status = 405;
-            return;
-        }
-        res.status = 204;
-        res.set_header("Access-Control-Allow-Origin", cors_origin);
-        res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        res.set_header("Access-Control-Allow-Headers",
-                       "Authorization, Content-Type, X-API-Key, anthropic-version");
-        res.set_header("Access-Control-Max-Age", "86400");
-    }
-
     void register_routes() {
-        http.Options(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) {
-            handle_options(req, res);
-        });
-        http.Get(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) {
-            apply_cors(res);
-            handle_get(req, res);
-        });
-        http.Post(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) {
-            apply_cors(res);
-            handle_post(req, res);
-        });
-    }
-
-    bool authorize(const httplib::Request& req, httplib::Response& res,
-                   std::string_view path) const {
-        if (api_key.empty() || !route_needs_key(path)) return true;
-        const std::string x_api_key = req.get_header_value("x-api-key");
-        const std::string authorization = req.get_header_value("Authorization");
-        if (keys_match(presented_key(x_api_key, authorization), api_key)) return true;
-
-        const ApiProtocol protocol = (path == "/v1/messages" || path == "/v1/messages/count_tokens")
-                                         ? ApiProtocol::anthropic_messages
-                                         : ApiProtocol::chat_completions;
-        res.set_header("WWW-Authenticate", "Bearer");
-        send_json(res, 401, protocol_error_body(protocol, 401, "missing or invalid API key"));
-        return false;
+        http.Get(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) { handle_get(req, res); });
+        http.Post(R"(.*)", [this](const httplib::Request& req, httplib::Response& res) { handle_post(req, res); });
     }
 
     void handle_get(const httplib::Request& req, httplib::Response& res) {
         const std::string path = route_path(req);
-        if (!authorize(req, res, path)) return;
         if (path == "/" || path == "/index.html") {
             res.status = 200;
             res.set_header("Cache-Control", "no-cache");
@@ -177,7 +109,6 @@ struct Server::Impl {
 
     void handle_post(const httplib::Request& req, httplib::Response& res) {
         const std::string path = route_path(req);
-        if (!authorize(req, res, path)) return;
         if (path == "/v1/chat/completions") {
             chat.handle_completions(req, res);
         } else if (path == "/v1/messages") {
@@ -192,18 +123,14 @@ struct Server::Impl {
     }
 
     void stop() {
-        std::lock_guard lock(stop_mu);
         chat.close();
         http.stop();
         if (thread.joinable()) thread.join();
     }
 
-    const std::string api_key;
-    const std::string cors_origin;
     ChatService chat;
     httplib::Server http;
     int port = 0;
-    std::mutex stop_mu;
     std::thread thread;
 };
 

@@ -1,16 +1,11 @@
-#include "cli/doctor.h"
-
 #include "cli/args.h"
 #include "cli/commands.h"
 #include "cli/history.h"
 #include "core/host/os.h"
 #include "core/host/parse.h"
-#include "kernels/common/l2.h"
 #include "models/common/qcache.h"
 #include "seppia/engine.h"
 #include "seppia/gpu.h"
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -80,67 +75,18 @@ std::optional<fs::path> find_mmproj(const fs::path& model) {
     return std::nullopt;
 }
 
-struct GpuProbe {
-    bool ok = false;
-    gpu::Facts facts{};
-    std::string error;
-};
-
-GpuProbe probe_gpu(int device) {
-    GpuProbe out;
-    try {
-        out.facts = gpu::read(device);
-        out.ok = true;
-    } catch (const std::exception& e) {
-        out.error = e.what();
-    }
-    return out;
-}
-
-void print_build(const BuildInfo& build) {
-    std::printf("build\n");
-    print_row("cuda_toolkit", build.cuda_toolkit.empty() ? "unknown" : build.cuda_toolkit, !build.cuda_toolkit.empty());
-    print_row("l2_hints", build.l2_status(), build.l2_hints);
-}
-
-void print_gpu(int device, const GpuProbe& probe) {
+void check_gpu(int device) {
     std::printf("gpu\n");
-    if (!probe.ok) {
-        print_row("device", probe.error, false);
-        return;
+    try {
+        const gpu::Facts f = gpu::read(device);
+        print_row("device", std::to_string(device) + "  " + std::string(f.name.data()) + "  sm_" +
+                          std::to_string(f.cc_major) + std::to_string(f.cc_minor) + "  " +
+                          std::to_string(f.sms) + " SMs  " + format_gib(f.vram_bytes));
+        print_row("cuda", "runtime " + std::to_string(f.cuda_runtime_version) + "  driver " +
+                        std::to_string(f.cuda_driver_version));
+    } catch (const std::exception& e) {
+        print_row("device", e.what(), false);
     }
-    const gpu::Facts& f = probe.facts;
-    print_row("device", std::to_string(device) + "  " + std::string(f.name.data()) + "  sm_" +
-                      std::to_string(f.cc_major) + std::to_string(f.cc_minor) + "  " +
-                      std::to_string(f.sms) + " SMs  " + format_gib(f.vram_bytes));
-    print_row("cuda", "runtime " + std::to_string(f.cuda_runtime_version) + "  driver " +
-                    std::to_string(f.cuda_driver_version));
-    print_row("l2_hints", f.has_l2_evict_first ? "on" : ("off (" + gpu::l2_hints_off_reason(f) + ")"),
-              f.has_l2_evict_first);
-}
-
-nlohmann::ordered_json gpu_probe_json(int device, const GpuProbe& probe) {
-    if (!probe.ok) {
-        return {
-            {"ok", false},
-            {"device", device},
-            {"error", probe.error},
-        };
-    }
-    const gpu::Facts& f = probe.facts;
-    nlohmann::ordered_json out = {
-        {"ok", true},
-        {"device", device},
-        {"name", std::string(f.name.data())},
-        {"cc", f.cc()},
-        {"sms", f.sms},
-        {"vram_bytes", f.vram_bytes},
-        {"cuda_runtime_version", f.cuda_runtime_version},
-        {"cuda_driver_version", f.cuda_driver_version},
-        {"has_l2_evict_first", f.has_l2_evict_first},
-    };
-    if (!f.has_l2_evict_first) out["l2_evict_first_reason"] = gpu::l2_hints_off_reason(f);
-    return out;
 }
 
 void check_model(const std::string& model) {
@@ -200,30 +146,13 @@ void check_history() {
 int doctor(int argc, char** argv) {
     std::string model;
     int device = 0;
-    bool json_out = false;
-    ArgParser ap("seppia doctor", "Check build metadata, GPU, model sidecars, KV disk cache, and suffix corpora.");
+    ArgParser ap("seppia doctor", "Check GPU, model sidecars, KV disk cache, and suffix corpora.");
     ap.positional("MODEL", "model directory or .gguf to inspect (optional)", &model, false);
     ap.option("--device", "N", "CUDA device index (default: 0)", &device);
-    ap.flag("--json", "emit report as JSON", &json_out);
     ap.parse(argc, argv);
 
-    const BuildInfo build = BuildInfo::from(kernels::l2::cuda_toolkit_version(), kernels::l2::hints_enabled());
-    const GpuProbe gpu = probe_gpu(device);
-
-    if (json_out) {
-        nlohmann::ordered_json doc = {
-            {"version", std::string(k_version)},
-            {"build", build.to_json()},
-            {"gpu", gpu_probe_json(device, gpu)},
-        };
-        const std::string dumped = doc.dump(2);
-        std::printf("%s\n", dumped.c_str());
-        return 0;
-    }
-
     std::printf("seppia v%s\n", std::string(k_version).c_str());
-    print_build(build);
-    print_gpu(device, gpu);
+    check_gpu(device);
     if (!model.empty()) check_model(model);
     check_caches();
     check_history();

@@ -9,7 +9,6 @@
 #include "kernels/attn/attn.h"
 #include "kernels/dense/dense.h"
 #include "kernels/moe/moe.h"
-#include "nn/moe.h"
 
 #include <cuda_runtime.h>
 
@@ -448,7 +447,7 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
     const auto attn_wb = kernels::attn::workspace_bytes(facts, profile.precision.paths, max_m,
                                                         state.cap_ctx_tokens, state.kv_format);
     const auto dense_wb = kernels::dense::workspace_bytes(facts, profile.precision.paths, max_m);
-    const auto moe_wb = kernels::moe::workspace_bytes(nn::moe_policy(facts, profile.precision.paths), max_m, 0);
+    const auto moe_wb = kernels::moe::workspace_bytes(facts, profile.precision.paths, max_m, 0);
     const auto head_wb = kernels::head::workspace_bytes(max_m);
 
     sc->attn_counter_bytes = math::align_up(attn_wb.counter_bytes, k_align_bytes);
@@ -476,8 +475,6 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
         math::align_up(static_cast<std::size_t>(max_m) *
                            static_cast<std::size_t>(sc->bitmask_stride_words) * sizeof(uint32_t),
                        k_align_bytes);
-    const std::size_t penalty_bytes =
-        math::align_up(penalty_dev_bytes(k_vocab_unpadded), k_align_bytes);
 
     std::array<std::size_t, k_decode_widths.size()> dec_out_bytes{};
     for (int s = 0; s < static_cast<int>(k_decode_widths.size()); ++s) {
@@ -503,7 +500,6 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
         ptrs,
         ckpt_logits,
         bitmask,
-        penalty,
         out0,
         out1,
         out2,
@@ -521,7 +517,6 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
     slots[ptrs] = {ptr_pool_bytes, 0, k_life_inf, k_align_bytes};
     slots[ckpt_logits] = {ckpt_logits_bytes, 0, k_life_inf, k_align_bytes};
     slots[bitmask] = {bitmask_bytes, 0, k_life_inf, k_align_bytes};
-    slots[penalty] = {penalty_bytes, 0, k_life_inf, k_align_bytes};
     slots[out0] = {dec_out_bytes[0], 0, k_life_inf, k_align_bytes};
     slots[out1] = {dec_out_bytes[1], 0, k_life_inf, k_align_bytes};
     slots[out2] = {dec_out_bytes[2], 0, k_life_inf, k_align_bytes};
@@ -587,7 +582,6 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
 
     sc->checkpoint_logits_dev = static_cast<float*>(slot_ptr(ckpt_logits));
     sc->bitmask_dev = static_cast<uint32_t*>(slot_ptr(bitmask));
-    bind_penalty_dev(slot_ptr(penalty), k_vocab_unpadded, sc->penalty_buf);
     sc->block_ptr_pool_dev = static_cast<const float**>(slot_ptr(ptrs));
     sc->prefill_base = slot_ptr(prefill);
     sc->prefill_bytes = pf_bytes;
@@ -630,8 +624,7 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
         sc->token_stage_done = cuda::Event::create(cudaEventDisableTiming);
     }
     {
-        const std::size_t pen_host_off = math::align_up(k_align_bytes + bitmask_bytes, k_align_bytes);
-        const std::size_t host_bm_bytes = pen_host_off + penalty_host_bytes();
+        const std::size_t host_bm_bytes = k_align_bytes + bitmask_bytes;
         auto pin = cuda::try_pin(host_bm_bytes);
         if (!pin) {
             perf::state().note("unpinned_host", "inkling2: bitmask buffer fell back to pageable");
@@ -641,7 +634,6 @@ std::unique_ptr<ScratchArena> ScratchArena::create(const gpu::Facts& facts,
         sc->bitmask_draft_count_host = reinterpret_cast<int32_t*>(p);
         sc->bitmask_draft_tokens_host = reinterpret_cast<int32_t*>(p + 64);
         sc->bitmask_rows_host = reinterpret_cast<uint32_t*>(p + k_align_bytes);
-        bind_penalty_host(p + pen_host_off, sc->penalty_buf);
     }
 
     sc->assert_invariants();

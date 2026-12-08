@@ -10,7 +10,6 @@
 #include "core/host/perf.h"
 #include "models/common/registry.h"
 #include "models/qwen4/qwen4_kernels.h"
-#include "nn/moe.h"
 
 #include <cuda_runtime.h>
 
@@ -174,8 +173,9 @@ Qwen4Runtime::Qwen4Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
     const gpu::Paths& paths = cfg_.profile.precision.paths;
     auto& ps = perf::state();
     ps.decode_graph.hit(graphs_enabled_, "disabled by config", false);
-    const bool l2_on = paths.l2_hints == gpu::L2HintMode::evict_first;
-    ps.l2_hints.hit(l2_on, l2_on ? std::string{} : gpu::l2_hints_off_reason(cfg_.facts), false);
+    ps.l2_hints.hit(paths.l2_hints == gpu::L2HintMode::evict_first,
+                    cfg_.facts.has_l2_evict_first ? "disabled by profile" : "requires sm_89+",
+                    false);
     ps.prefill_gemm_pin.hit(paths.prefill_gemm == gpu::PrefillGemmPath::pinned_algo,
                             "heuristic cuBLASLt", false);
     ps.moe_mma.hit(paths.moe_mma == gpu::MoeMmaPath::block_scaled_120a, "bf16 dequant MMA", false);
@@ -433,7 +433,6 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         }
         state_->dev_rollback_regions =
             reinterpret_cast<kernels_q4::RollbackRegion*>(state_->snap_arena.at(rb_off));
-        state_->snap_scratch_bytes = rb_off;
         state_->rollback_regions_count = static_cast<int>(regions.size());
         state_->rollback_total_ctas = static_cast<int>(cta_cursor);
         if (!regions.empty()) {
@@ -494,9 +493,9 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         const int hc_count = model_.hc_count > 0 ? model_.hc_count : k_hc_count;
         const int hc_dim = hc_count * model_.hidden;
         const kernels::head::WorkspaceBytes hwb = kernels::head::workspace_bytes(k_max_decode_m);
-        const kernels::moe::Shape mshape = nn::moe_shape(model_);
+        const kernels::moe::Shape mshape = kernels::moe::Shape::from(model_);
         const kernels::moe::WorkspaceBytes mwb = kernels::moe::workspace_bytes(
-            nn::moe_policy(cfg_.facts, cfg_.profile.precision.paths), k_max_decode_m, 0, mshape);
+            cfg_.facts, cfg_.profile.precision.paths, k_max_decode_m, 0, mshape);
         const kernels::dense::WorkspaceBytes rwb = kernels::dense::workspace_bytes(
             cfg_.facts, cfg_.profile.precision.paths, k_max_decode_m, mshape.experts);
 
@@ -529,8 +528,6 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         const std::size_t bm_bytes = static_cast<std::size_t>(k_max_decode_m) *
                                      static_cast<std::size_t>(bm_stride) * sizeof(uint32_t);
         const std::size_t o_bm = model::bump_offset(b, bm_bytes, k_align_bytes);
-        const std::size_t o_pen =
-            model::bump_offset(b, penalty_dev_bytes(model_.vocab_size), k_align_bytes);
         const std::size_t taps_b =
             num_taps_ > 0
                 ? static_cast<std::size_t>(k_max_decode_m) * static_cast<std::size_t>(num_taps_) *
@@ -574,7 +571,6 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         state_->dev_bitmask = reinterpret_cast<uint32_t*>(state_->fixed_io_arena.at(o_bm));
         state_->bitmask_words = bm_words;
         state_->bitmask_stride_words = bm_stride;
-        bind_penalty_dev(state_->fixed_io_arena.at(o_pen), model_.vocab_size, state_->penalty_buf);
         state_->dev_taps =
             taps_b > 0 ? reinterpret_cast<uint16_t*>(state_->fixed_io_arena.at(o_taps)) : nullptr;
         state_->moe_scratch = mwb.scratch_bytes > 0 ? state_->fixed_io_arena.at(o_mws) : nullptr;
@@ -599,8 +595,7 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         const std::size_t bm_bytes = static_cast<std::size_t>(k_max_decode_m) *
                                      static_cast<std::size_t>(state_->bitmask_stride_words) *
                                      sizeof(uint32_t);
-        const std::size_t pen_host_off = math::align_up(4096 + bm_bytes, k_align_bytes);
-        const std::size_t io_bytes = pen_host_off + penalty_host_bytes();
+        const std::size_t io_bytes = 4096 + bm_bytes;
         auto pinned = cuda::try_pin(io_bytes);
         if (!pinned) {
             perf::state().note("unpinned_host", "qwen4: decode IO buffer fell back to pageable");
@@ -612,14 +607,8 @@ void Qwen4Runtime::allocate_state(int ctx_tokens) {
         state_->host_out_token_pinned = reinterpret_cast<int32_t*>(p + 128);
         state_->host_accept_pinned = reinterpret_cast<kernels::head::AcceptResult*>(p + 192);
         state_->host_draft_count_pinned = reinterpret_cast<int32_t*>(p + 256);
-        constexpr std::size_t k_wide_slot_bytes =
-            static_cast<std::size_t>(draft::k_suffix_wide_max_tokens + 1) * sizeof(int32_t);
-        static_assert(512 + 2 * k_wide_slot_bytes <= 4096);
         state_->host_draft_tokens_pinned = reinterpret_cast<int32_t*>(p + 320);
-        state_->host_wide_tokens_pinned[0] = reinterpret_cast<int32_t*>(p + 512);
-        state_->host_wide_tokens_pinned[1] = reinterpret_cast<int32_t*>(p + 512 + k_wide_slot_bytes);
         state_->host_bitmask_pinned = reinterpret_cast<uint32_t*>(p + 4096);
-        bind_penalty_host(p + pen_host_off, state_->penalty_buf);
     }
 
     if (state_->has_ple) {
@@ -684,7 +673,7 @@ void Qwen4Runtime::allocate_scratch() {
                       next_layer_norm_w(il, model_.num_layers, false), false, 0, nullptr, nullptr,
                       true, false, false, nullptr);
         }
-        {
+        if (tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)] >= 0) {
             bool dummy_q8 = false;
             (void)run_hc_mix(mp, weights_->hc_head, hc_state, {}, nullptr, false, false, nullptr, 0,
                              -1, dummy_q8);

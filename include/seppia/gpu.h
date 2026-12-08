@@ -119,9 +119,6 @@ bool is_supported(const Paths& paths, const Facts& facts) noexcept;
 
 Profile pick(const Facts& facts, Preset preset, const Overrides& overrides = {},
              const ModelConfig& model = ModelConfig::inkling2_mini());
-std::string format_cuda_version(int version);
-std::string l2_hints_build_off_reason(int cuda_toolkit_version);
-std::string l2_hints_off_reason(const Facts& facts);
 std::string describe(const Precision& p);
 int fit_ctx(std::size_t free_vram_bytes, std::size_t margin_bytes, kv::Format kv,
             int cap_tokens = 512000,

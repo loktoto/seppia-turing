@@ -16,7 +16,6 @@ struct Facts {
     int smem_block_bytes = 0;
     int smem_block_optin_bytes = 0;
     int sm_clock_khz = 0;
-    int cuda_toolkit_version = 0;
     int cuda_runtime_version = 0;
     int cuda_driver_version = 0;
     std::size_t l2_bytes = 0;
@@ -25,7 +24,6 @@ struct Facts {
     bool has_fp8 = false;
     bool has_clusters = false;
     bool has_pdl = false;
-    bool has_l2_hints_compiled = false;
     bool has_l2_evict_first = false;
     bool has_coop_launch = false;
     bool has_graph_conditionals = false;

@@ -2,20 +2,16 @@
 
 #include "core/host/gguf.h"
 #include "core/host/parse.h"
-#include "models/common/probe_helpers.h"
-#include "models/inkling2/probe.h"
-#include "models/qwen4/probe.h"
-#include "text/chat.h"
+#include "models/common/weight_helpers.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace seppia::models {
 namespace {
@@ -37,49 +33,127 @@ std::optional<std::filesystem::path> find_single_gguf(const std::filesystem::pat
     return found;
 }
 
-void standard_transformer_json(const JsonProbeView& view, ModelConfig& cfg) {
-    finalize_standard_transformer(&view, cfg);
+int json_int(const nlohmann::json& j, const char* key, int fallback) noexcept {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return fallback;
+    return it->get<int>();
 }
 
-void standard_transformer_gguf(const gguf::File&, std::string_view, ModelConfig& cfg) {
-    finalize_standard_transformer(nullptr, cfg);
+float json_float(const nlohmann::json& j, const char* key, float fallback) noexcept {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number()) return fallback;
+    return it->get<float>();
 }
 
-std::string resolve_json_arch(const nlohmann::json& root, const nlohmann::json& text) {
+void parse_json_config(const nlohmann::json& root, DetectedModel& out) {
+    const nlohmann::json& text =
+        (root.contains("text_config") && root["text_config"].is_object()) ? root["text_config"]
+                                                                          : root;
+
     std::string arch_str;
     if (auto it = root.find("model_type"); it != root.end() && it->is_string()) {
         arch_str = it->get<std::string>();
     }
-    if (probe_family(arch_str) == nullptr) {
+    if (classify_arch(arch_str) == ArchFamily::unknown) {
         if (auto it = text.find("model_type"); it != text.end() && it->is_string()) {
             const std::string sub = it->get<std::string>();
-            if (probe_family(sub) != nullptr) arch_str = sub;
+            if (classify_arch(sub) != ArchFamily::unknown) arch_str = sub;
         }
     }
-    if (probe_family(arch_str) == nullptr) {
+    if (classify_arch(arch_str) == ArchFamily::unknown) {
         if (auto it = root.find("architectures");
             it != root.end() && it->is_array() && !it->empty() && (*it)[0].is_string()) {
             arch_str = (*it)[0].get<std::string>();
         }
     }
-    return arch_str;
-}
 
-void parse_json_config(const nlohmann::json& root, DetectedModel& out) {
-    const nlohmann::json& text =
-        (root.contains("text_config") && root["text_config"].is_object()) ? root["text_config"] : root;
-    const JsonProbeView view{root, text};
+    out.arch_name = arch_str;
+    out.family = classify_arch(arch_str);
 
-    out.arch_name = resolve_json_arch(root, text);
-    const Family* fam = probe_family(out.arch_name);
-    out.family = fam != nullptr ? fam->id : ArchFamily::unknown;
-
-    ModelConfig cfg = (fam != nullptr && fam->default_config != nullptr) ? fam->default_config() : ModelConfig{};
-    parse_common_json(view, cfg);
-    if (fam == nullptr) {
-        finalize_standard_transformer(&view, cfg);
-    } else if (fam->parse_json != nullptr) {
-        fam->parse_json(view, cfg);
+    ModelConfig cfg = (out.family == ArchFamily::inkling2)
+                          ? ModelConfig::inkling2_mini()
+                          : (out.family == ArchFamily::qwen4 ? ModelConfig::qwen4_35b_a3b()
+                                                             : ModelConfig{});
+    cfg.hidden = json_int(text, "hidden_size", cfg.hidden);
+    cfg.num_layers = json_int(text, "num_hidden_layers", cfg.num_layers);
+    cfg.q_heads = json_int(text, "num_attention_heads", cfg.q_heads);
+    cfg.kv_heads = json_int(text, "num_key_value_heads", cfg.kv_heads > 0 ? cfg.kv_heads : cfg.q_heads);
+    const int derived_hd = (cfg.q_heads > 0 && cfg.hidden > 0) ? (cfg.hidden / cfg.q_heads) : 0;
+    cfg.head_dim = json_int(text, "head_dim", cfg.head_dim > 0 ? cfg.head_dim : derived_hd);
+    cfg.inter_size = json_int(text, "moe_intermediate_size",
+                              json_int(text, "intermediate_size", cfg.inter_size));
+    cfg.experts = json_int(text, "num_experts",
+                           json_int(text, "num_local_experts",
+                                    json_int(text, "n_routed_experts", cfg.experts)));
+    cfg.top_k = json_int(text, "num_experts_per_tok", cfg.top_k);
+    cfg.vocab_size = json_int(text, "vocab_size", cfg.vocab_size);
+    if (out.family != ArchFamily::inkling2 && cfg.vocab_padded == 0) {
+        cfg.vocab_padded = cfg.vocab_size;
+    }
+    cfg.sliding_window = json_int(text, "sliding_window", cfg.sliding_window);
+    cfg.rope_theta = json_float(text, "rope_theta", cfg.rope_theta);
+    float partial_rotary = json_float(text, "partial_rotary_factor", 0.0f);
+    if (auto it = text.find("rope_parameters"); it != text.end() && it->is_object()) {
+        cfg.rope_theta = json_float(*it, "rope_theta", cfg.rope_theta);
+        partial_rotary = json_float(*it, "partial_rotary_factor", partial_rotary);
+    }
+    if (partial_rotary > 0.0f && cfg.head_dim > 0) {
+        cfg.rotary_dim = static_cast<int>(partial_rotary * static_cast<float>(cfg.head_dim) + 0.5f);
+    }
+    cfg.rms_norm_eps = json_float(text, "rms_norm_eps", cfg.rms_norm_eps);
+    cfg.loop_start = json_int(text, "loop_start", cfg.loop_start);
+    cfg.loop_end = json_int(text, "loop_end", cfg.loop_end);
+    cfg.loop_passes = json_int(text, "loop_passes", cfg.loop_passes);
+    cfg.shared_inter_size = json_int(text, "shared_expert_intermediate_size", cfg.shared_inter_size);
+    cfg.hc_count = json_int(text, "hc_count", cfg.hc_count);
+    cfg.hc_lowrank = json_int(text, "hc_lowrank", cfg.hc_lowrank);
+    cfg.full_attn_interval = json_int(text, "full_attention_interval", cfg.full_attn_interval);
+    cfg.gdn_k_heads = json_int(text, "linear_num_key_heads", cfg.gdn_k_heads);
+    cfg.gdn_v_heads = json_int(text, "linear_num_value_heads", cfg.gdn_v_heads);
+    cfg.gdn_head_dim = json_int(text, "linear_key_head_dim", cfg.gdn_head_dim);
+    cfg.gdn_conv_k = json_int(text, "linear_conv_kernel_dim", cfg.gdn_conv_k);
+    cfg.indexer_q_heads = json_int(text, "indexer_n_heads", cfg.indexer_q_heads);
+    cfg.indexer_kv_heads = json_int(text, "indexer_kv_heads", cfg.indexer_kv_heads);
+    cfg.indexer_head_dim = json_int(text, "indexer_head_dim", cfg.indexer_head_dim);
+    cfg.indexer_budget = json_int(text, "indexer_budget", cfg.indexer_budget);
+    cfg.indexer_compress_ratio = json_int(text, "indexer_compress_ratio", cfg.indexer_compress_ratio);
+    cfg.ple_embed_dim = json_int(text, "ple_embed_dim", cfg.ple_embed_dim);
+    cfg.ple_ngram_size = json_int(text, "ngram_size", cfg.ple_ngram_size);
+    cfg.ple_heads_per_ngram = json_int(text, "heads_per_ngram", cfg.ple_heads_per_ngram);
+    cfg.ple_conv_k = json_int(text, "ple_conv_kernel_size", cfg.ple_conv_k);
+    cfg.ple_vocab_base = json_int(text, "ngram_vocab_size_base", cfg.ple_vocab_base);
+    cfg.ple_vocab_divisor = json_int(text, "make_ngram_vocab_size_divisible_by", cfg.ple_vocab_divisor);
+    if (auto it = text.find("ple_layer_ids"); it != text.end() && it->is_array()) {
+        cfg.ple_layer_idx =
+            (!it->empty() && (*it)[0].is_number_integer()) ? ((*it)[0].get<int>() - 1) : -1;
+    }
+    if (auto it = text.find("eos_token_id"); it != text.end()) {
+        if (it->is_number_integer()) {
+            cfg.ple_eos_token_id = it->get<int>();
+        } else if (it->is_array() && !it->empty() && (*it)[0].is_number_integer()) {
+            cfg.ple_eos_token_id = (*it)[0].get<int>();
+        }
+    }
+    cfg.ple_image_token_id = json_int(root, "image_token_id",
+                                      json_int(text, "image_token_id", cfg.ple_image_token_id));
+    if (text.contains("mtp") && text["mtp"].is_object()) cfg.has_mtp = true;
+    if (root.contains("vision_config") && root["vision_config"].is_object()) {
+        cfg.has_vision = true;
+    }
+    if (out.family != ArchFamily::inkling2) {
+        cfg.num_visits = cfg.num_layers;
+        int full_cnt = cfg.num_layers;
+        if (auto it = text.find("layer_types"); it != text.end() && it->is_array() && !it->empty()) {
+            full_cnt = 0;
+            for (const auto& lt : *it) {
+                if (lt.is_string() && lt.get<std::string>() == "full_attention") ++full_cnt;
+            }
+        } else if (cfg.full_attn_interval > 0) {
+            full_cnt = cfg.num_layers / cfg.full_attn_interval;
+        }
+        cfg.full_visits = full_cnt;
+        cfg.sliding_visits = 0;
+        cfg.rope_kind = RopeKind::neox;
     }
     out.config = cfg;
 }
@@ -88,30 +162,93 @@ void parse_gguf_config(const std::filesystem::path& gguf_path, DetectedModel& ou
     const gguf::File file(gguf_path);
     const std::string arch(file.kv_string("general.architecture").value_or(""));
     out.arch_name = arch;
-    const Family* fam = probe_family(arch);
-    out.family = fam != nullptr ? fam->id : ArchFamily::unknown;
+    out.family = classify_arch(arch);
 
-    ModelConfig cfg = (fam != nullptr && fam->default_config != nullptr) ? fam->default_config() : ModelConfig{};
+    ModelConfig cfg = (out.family == ArchFamily::inkling2)
+                          ? ModelConfig::inkling2_mini()
+                          : (out.family == ArchFamily::qwen4 ? ModelConfig::qwen4_35b_a3b()
+                                                             : ModelConfig{});
     const std::string pfx = arch.empty() ? std::string() : arch + ".";
-    parse_common_gguf(file, pfx, cfg);
-    if (fam == nullptr) {
-        finalize_standard_transformer(nullptr, cfg);
-    } else if (fam->parse_gguf != nullptr) {
-        fam->parse_gguf(file, pfx, cfg);
+    auto kv_i = [&](std::string_view suffix, int fallback) -> int {
+        if (pfx.empty()) return fallback;
+        if (auto v = file.kv_u64(pfx + std::string(suffix))) return static_cast<int>(*v);
+        if (auto v = file.kv_i64(pfx + std::string(suffix))) return static_cast<int>(*v);
+        return fallback;
+    };
+    auto kv_f = [&](std::string_view suffix, float fallback) -> float {
+        if (pfx.empty()) return fallback;
+        if (auto v = file.kv_f64(pfx + std::string(suffix))) return static_cast<float>(*v);
+        return fallback;
+    };
+
+    cfg.hidden = kv_i("embedding_length", cfg.hidden);
+    cfg.num_layers = kv_i("block_count", cfg.num_layers);
+    if (out.family == ArchFamily::qwen4) {
+        const int nextn = kv_i("nextn_predict_layers", 0);
+        if (nextn > 0 && cfg.num_layers > nextn) cfg.num_layers -= nextn;
+    }
+    cfg.q_heads = kv_i("attention.head_count", cfg.q_heads);
+    cfg.kv_heads = kv_i("attention.head_count_kv", cfg.kv_heads > 0 ? cfg.kv_heads : cfg.q_heads);
+    const int derived_hd = (cfg.q_heads > 0 && cfg.hidden > 0) ? (cfg.hidden / cfg.q_heads) : 0;
+    cfg.head_dim = kv_i("attention.key_length", cfg.head_dim > 0 ? cfg.head_dim : derived_hd);
+    cfg.inter_size = kv_i("expert_feed_forward_length",
+                          kv_i("feed_forward_length", cfg.inter_size));
+    cfg.experts = kv_i("expert_count", cfg.experts);
+    cfg.top_k = kv_i("expert_used_count", cfg.top_k);
+    cfg.rope_theta = kv_f("rope.freq_base", cfg.rope_theta);
+    cfg.rms_norm_eps = kv_f("attention.layer_norm_rms_epsilon", cfg.rms_norm_eps);
+    cfg.sliding_window = kv_i("attention.sliding_window", cfg.sliding_window);
+    if (const auto* toks = file.kv_string_array("tokenizer.ggml.tokens");
+        toks != nullptr && !toks->empty() && cfg.vocab_size == 0) {
+        cfg.vocab_size = static_cast<int>(toks->size());
+    }
+    if (auto v = kv_i("vocab_size", 0); v > 0) cfg.vocab_size = v;
+    auto kv_u64_arr = [&](std::string_view suffix) -> std::vector<uint64_t> {
+        if (pfx.empty()) return {};
+        return model::gguf_u64_array(file, pfx + std::string(suffix));
+    };
+
+    cfg.rotary_dim = kv_i("rope.dimension_count", cfg.rotary_dim);
+    cfg.shared_inter_size = kv_i("expert_shared_feed_forward_length", cfg.shared_inter_size);
+    cfg.hc_count = kv_i("hyper_connection.count", cfg.hc_count);
+    cfg.hc_lowrank = kv_i("hyper_connection.low_rank", cfg.hc_lowrank);
+    cfg.full_attn_interval = kv_i("full_attention_interval", cfg.full_attn_interval);
+    cfg.gdn_k_heads = kv_i("ssm.group_count", cfg.gdn_k_heads);
+    cfg.gdn_v_heads = kv_i("ssm.time_step_rank", cfg.gdn_v_heads);
+    cfg.gdn_head_dim = kv_i("ssm.state_size", cfg.gdn_head_dim);
+    cfg.gdn_conv_k = kv_i("ssm.conv_kernel", cfg.gdn_conv_k);
+    cfg.indexer_q_heads = kv_i("attention.indexer.head_count", cfg.indexer_q_heads);
+    cfg.indexer_head_dim = kv_i("attention.indexer.key_length", cfg.indexer_head_dim);
+    cfg.indexer_budget = kv_i("attention.indexer.top_k", cfg.indexer_budget);
+    for (uint64_t r : kv_u64_arr("attention.compress_ratios")) {
+        if (r > 0) {
+            cfg.indexer_compress_ratio = static_cast<int>(r);
+            break;
+        }
+    }
+    const auto ple_layers = kv_u64_arr("ple.layers");
+    if (!ple_layers.empty()) {
+        cfg.ple_layer_idx = static_cast<int>(ple_layers[0]);
+        cfg.ple_ngram_size = kv_i("ple.ngram_size", cfg.ple_ngram_size);
+        cfg.ple_heads_per_ngram = kv_i("ple.heads_per_ngram", cfg.ple_heads_per_ngram);
+        cfg.ple_conv_k = kv_i("ple.conv_kernel", cfg.ple_conv_k);
+        cfg.ple_eos_token_id = kv_i("ple.eos_token_id", cfg.ple_eos_token_id);
+        cfg.ple_image_token_id = kv_i("ple.image_token_id", cfg.ple_image_token_id);
+        const int head_dim_ple = kv_i("embedding_length_per_layer_input", 0);
+        const int n_heads_ple = (cfg.ple_ngram_size - 1) * cfg.ple_heads_per_ngram;
+        if (head_dim_ple > 0 && n_heads_ple > 0) cfg.ple_embed_dim = head_dim_ple * n_heads_ple;
+    } else if (out.family == ArchFamily::qwen4) {
+        cfg.ple_layer_idx = -1;
+    }
+    if (out.family != ArchFamily::inkling2) {
+        if (cfg.vocab_padded == 0) cfg.vocab_padded = cfg.vocab_size;
+        cfg.num_visits = cfg.num_layers;
+        cfg.full_visits = (cfg.full_attn_interval > 0) ? (cfg.num_layers / cfg.full_attn_interval)
+                                                       : cfg.num_layers;
+        cfg.sliding_visits = 0;
+        cfg.rope_kind = RopeKind::neox;
     }
     out.config = cfg;
-}
-
-std::vector<text::ChatDialect> registered_dialects(ArchFamily preferred) {
-    std::vector<text::ChatDialect> out;
-    if (const Family* fam = find_family(preferred); fam != nullptr && fam->chat_dialect != nullptr) {
-        out.push_back(fam->chat_dialect());
-    }
-    for (const Family& fam : families()) {
-        if (fam.id == preferred || fam.chat_dialect == nullptr) continue;
-        out.push_back(fam.chat_dialect());
-    }
-    return out;
 }
 
 struct RegistryState {
@@ -126,65 +263,16 @@ RegistryState& registry_state() {
 
 }
 
-std::span<const Family> families() noexcept {
-    static const Family k_families[] = {
-        inkling2::family(),
-        qwen4::family(),
-        Family{
-            .id = ArchFamily::qwen3,
-            .name = "qwen3",
-            .matches_arch = +[](std::string_view s) noexcept { return s.find("qwen3") != std::string_view::npos; },
-            .default_config = nullptr,
-            .parse_json = &standard_transformer_json,
-            .parse_gguf = &standard_transformer_gguf,
-        },
-        Family{
-            .id = ArchFamily::llama,
-            .name = "llama",
-            .matches_arch = +[](std::string_view s) noexcept { return s.find("llama") != std::string_view::npos; },
-            .default_config = nullptr,
-            .parse_json = &standard_transformer_json,
-            .parse_gguf = &standard_transformer_gguf,
-        },
-        Family{
-            .id = ArchFamily::gemma,
-            .name = "gemma",
-            .matches_arch = +[](std::string_view s) noexcept { return s.find("gemma") != std::string_view::npos; },
-            .default_config = nullptr,
-            .parse_json = &standard_transformer_json,
-            .parse_gguf = &standard_transformer_gguf,
-        },
-        Family{
-            .id = ArchFamily::deepseek,
-            .name = "deepseek",
-            .matches_arch = +[](std::string_view s) noexcept { return s.find("deepseek") != std::string_view::npos; },
-            .default_config = nullptr,
-            .parse_json = &standard_transformer_json,
-            .parse_gguf = &standard_transformer_gguf,
-        },
-    };
-    return k_families;
-}
-
-const Family* find_family(ArchFamily id) noexcept {
-    for (const Family& fam : families()) {
-        if (fam.id == id) return &fam;
-    }
-    return nullptr;
-}
-
-const Family* probe_family(std::string_view arch_name) noexcept {
-    if (arch_name.empty()) return nullptr;
-    const std::string low = parse::ascii_lower(arch_name);
-    for (const Family& fam : families()) {
-        if (fam.matches_arch != nullptr && fam.matches_arch(low)) return &fam;
-    }
-    return nullptr;
-}
-
 ArchFamily classify_arch(std::string_view name) noexcept {
-    const Family* fam = probe_family(name);
-    return fam != nullptr ? fam->id : ArchFamily::unknown;
+    if (name.empty()) return ArchFamily::unknown;
+    const std::string low = parse::ascii_lower(name);
+    if (low.find("inkling") != std::string::npos) return ArchFamily::inkling2;
+    if (low.find("qwen4") != std::string::npos) return ArchFamily::qwen4;
+    if (low.find("qwen3") != std::string::npos) return ArchFamily::qwen3;
+    if (low.find("llama") != std::string::npos) return ArchFamily::llama;
+    if (low.find("gemma") != std::string::npos) return ArchFamily::gemma;
+    if (low.find("deepseek") != std::string::npos) return ArchFamily::deepseek;
+    return ArchFamily::unknown;
 }
 
 DetectedModel detect_model(const std::filesystem::path& model_path) {
@@ -214,22 +302,10 @@ DetectedModel detect_model(const std::filesystem::path& model_path) {
         return out;
     }
 
-    if (const Family* def = find_family(ArchFamily::inkling2)) {
-        out.family = def->id;
-        out.arch_name = std::string(def->name);
-        if (def->default_config != nullptr) out.config = def->default_config();
-    }
+    out.family = ArchFamily::inkling2;
+    out.arch_name = "inkling2";
+    out.config = ModelConfig::inkling2_mini();
     return out;
-}
-
-text::ChatFormat load_chat_format(const std::filesystem::path& model_path) {
-    ArchFamily preferred = ArchFamily::unknown;
-    try {
-        preferred = detect_model(model_path).family;
-    } catch (...) {
-    }
-    const std::vector<text::ChatDialect> dialects = registered_dialects(preferred);
-    return text::ChatFormat::load(model_path, dialects);
 }
 
 void register_factory(ArchFamily family, RuntimeFactory factory) {

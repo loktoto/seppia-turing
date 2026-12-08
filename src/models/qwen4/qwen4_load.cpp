@@ -23,7 +23,6 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -33,7 +32,6 @@
 namespace seppia::models::qwen4 {
 namespace {
 
-constexpr double k_mib_bytes = 1048576.0;
 constexpr double k_gib_bytes = 1073741824.0;
 
 bool is_float_storage(weights::Storage s) noexcept {
@@ -726,19 +724,10 @@ class Loader {
         ex.gate_up = weights::GateUpLayout::split;
         const bool on_host = moe_pinned != nullptr;
 
-        auto alloc_host = [&](std::size_t bytes, std::string_view tensor_name) -> cuda::PinnedHost& {
-            std::string err;
-            auto pinned = cuda::try_pin(bytes, cuda::k_default_pin_headroom_bytes, &err);
-            void* dev = pinned ? pinned->device_ptr(&err) : nullptr;
-            if (!pinned || dev == nullptr) {
-                char hdr[256];
-                std::snprintf(hdr, sizeof(hdr),
-                              "qwen4 load: insufficient pinned host RAM for MoE offload "
-                              "(layer %d, tensor '%.*s', requested %.1f MiB): ",
-                              layer, static_cast<int>(tensor_name.size()), tensor_name.data(),
-                              static_cast<double>(bytes) / k_mib_bytes);
-                SEPPIA_CHECK(false, std::string(hdr) + (err.empty() ? "unknown error" : err));
-            }
+        auto alloc_host = [&](std::size_t bytes) -> cuda::PinnedHost& {
+            auto pinned = cuda::try_pin(bytes);
+            SEPPIA_CHECK(pinned.has_value() && pinned->device_ptr() != nullptr,
+                         "qwen4 load: insufficient pinned host RAM for MoE offload");
             moe_pinned->push_back(std::move(*pinned));
             return moe_pinned->back();
         };
@@ -761,9 +750,9 @@ class Loader {
                                                       codes.data(), scales.data());
                 }
                 if (on_host) {
-                    cuda::PinnedHost& mc = alloc_host(codes.size(), t.name + ".codes");
+                    cuda::PinnedHost& mc = alloc_host(codes.size());
                     std::memcpy(mc.data(), codes.data(), codes.size());
-                    cuda::PinnedHost& ms = alloc_host(scales.size(), t.name + ".scales");
+                    cuda::PinnedHost& ms = alloc_host(scales.size());
                     std::memcpy(ms.data(), scales.data(), scales.size());
                     out_w = mc.device_ptr();
                     out_sc = ms.device_ptr();
@@ -786,7 +775,7 @@ class Loader {
             if (is_float_storage(t.storage) && t.storage != weights::Storage::bf16) {
                 const std::vector<float> vals = bundle_.read_f32(t.name);
                 if (on_host) {
-                    cuda::PinnedHost& m = alloc_host(vals.size() * sizeof(uint16_t), t.name);
+                    cuda::PinnedHost& m = alloc_host(vals.size() * sizeof(uint16_t));
                     auto* bf = reinterpret_cast<uint16_t*>(m.data());
                     for (std::size_t i = 0; i < vals.size(); ++i) bf[i] = f32_to_bf16(vals[i]);
                     out_w = m.device_ptr();
@@ -800,7 +789,7 @@ class Loader {
             SEPPIA_CHECK(fmt.has_value(),
                          "qwen4 load: unsupported expert format for " + t.name);
             if (on_host) {
-                cuda::PinnedHost& m = alloc_host(t.bytes, t.name);
+                cuda::PinnedHost& m = alloc_host(t.bytes);
                 queue_host_slice(t, m.data());
                 out_w = m.device_ptr();
             } else {
@@ -854,11 +843,11 @@ class Loader {
                 std::byte* w2_suh_dst = nullptr;
                 std::byte* w2_svh_dst = nullptr;
                 if (on_host) {
-                    cuda::PinnedHost& m_w13 = alloc_host(w13_total_b, pfx + "w13.trellis");
-                    cuda::PinnedHost& m_w13_svh = alloc_host(w13_svh_total_b, pfx + "w13.svh");
-                    cuda::PinnedHost& m_w2 = alloc_host(w2_total_b, pfx + "w2.trellis");
-                    cuda::PinnedHost& m_w2_suh = alloc_host(w2_suh_total_b, pfx + "w2.suh");
-                    cuda::PinnedHost& m_w2_svh = alloc_host(w2_svh_total_b, pfx + "w2.svh");
+                    cuda::PinnedHost& m_w13 = alloc_host(w13_total_b);
+                    cuda::PinnedHost& m_w13_svh = alloc_host(w13_svh_total_b);
+                    cuda::PinnedHost& m_w2 = alloc_host(w2_total_b);
+                    cuda::PinnedHost& m_w2_suh = alloc_host(w2_suh_total_b);
+                    cuda::PinnedHost& m_w2_svh = alloc_host(w2_svh_total_b);
                     w13_dst = m_w13.data();
                     w13_svh_dst = m_w13_svh.data();
                     w2_dst = m_w2.data();
@@ -1010,7 +999,7 @@ class Loader {
                 }
                 const std::size_t w13_suh_alloc_b = gu_suh_b;
                 if (on_host) {
-                    cuda::PinnedHost& m_suh = alloc_host(gu_suh_b, pfx + "w13.suh");
+                    cuda::PinnedHost& m_suh = alloc_host(gu_suh_b);
                     std::memcpy(m_suh.data(), ref_suh, gu_suh_b);
                     ex.w13_scale = m_suh.device_ptr();
                 } else {
@@ -1064,7 +1053,7 @@ class Loader {
                          "qwen4 load: expert byte alignment mismatch");
             const std::size_t exp_bytes = wg.bytes / static_cast<std::size_t>(num_experts);
             if (on_host) {
-                cuda::PinnedHost& m = alloc_host(wg.bytes + wu.bytes, wg.name + "+" + wu.name);
+                cuda::PinnedHost& m = alloc_host(wg.bytes + wu.bytes);
                 std::byte* dst = m.data();
                 for (int e = 0; e < num_experts; ++e) {
                     const std::size_t src_off = static_cast<std::size_t>(e) * exp_bytes;
@@ -1347,47 +1336,9 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
     const std::size_t resident_est =
         moe_host::reserve_bytes(non_expert_bytes, kv_est_bytes(ctx_est), cfg.enable_spec);
 
-    const std::size_t pin_limit = os::host_pin_limit_bytes();
-    const std::size_t pinned_now = cuda::PinnedHost::total_pinned_bytes();
-    constexpr std::size_t k_pin_quota_reserve_bytes = std::size_t{256} << 20;
-    constexpr std::size_t k_ram_extra_headroom_bytes = std::size_t{512} << 20;
-    std::size_t pin_budget = std::numeric_limits<std::size_t>::max();
-    if (pin_limit != std::numeric_limits<std::size_t>::max()) {
-        const std::size_t rem = pin_limit > pinned_now ? pin_limit - pinned_now : 0;
-        pin_budget = rem > k_pin_quota_reserve_bytes ? rem - k_pin_quota_reserve_bytes : 0;
-    }
-    const os::HostMemInfo mem = os::host_mem_info();
-    if (mem.total_bytes > 0) {
-        const std::size_t avail = mem.effective_available_bytes();
-        const std::size_t headroom =
-            cuda::k_default_pin_headroom_bytes + k_ram_extra_headroom_bytes;
-        const std::size_t ram_budget = avail > headroom ? avail - headroom : 0;
-        pin_budget = std::min(pin_budget, ram_budget);
-    }
-
     const int min_slots = std::min(experts, kernels::moe::k_max_decode_m * model.top_k);
     moe_host::Plan p = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
-                                      cfg.vram_budget_bytes, cfg.moe_host_bytes, pin_budget);
-    if (p.infeasible) {
-        char limit_buf[32];
-        if (pin_limit == std::numeric_limits<std::size_t>::max()) {
-            std::snprintf(limit_buf, sizeof(limit_buf), "unlimited");
-        } else {
-            std::snprintf(limit_buf, sizeof(limit_buf), "%.1f MiB",
-                          static_cast<double>(pin_limit) / k_mib_bytes);
-        }
-        char msg[384];
-        std::snprintf(
-            msg, sizeof(msg),
-            "qwen4 load: MoE offload needs %.1f MiB freed from VRAM, but only %.1f MiB pinned "
-            "host RAM is available (pin limit %s, available RAM %.1f MiB); reduce --ctx, "
-            "use --kv seal2, pick a smaller quant, or raise SEPPIA_HOST_PIN_LIMIT_MB",
-            static_cast<double>(p.target_bytes) / k_mib_bytes,
-            static_cast<double>(pin_budget) / k_mib_bytes, limit_buf,
-            static_cast<double>(mem.effective_available_bytes()) / k_mib_bytes);
-        SEPPIA_CHECK(false, msg);
-    }
-
+                                      cfg.vram_budget_bytes, cfg.moe_host_bytes);
     bool elastic_full = false;
     if (kv_grow_active && p.cache_layers == 0 && p.host_layers == 0 &&
         !cfg.moe_host_bytes.has_value()) {
@@ -1395,27 +1346,15 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
             non_expert_bytes, kv_est_bytes(cfg.profile.ctx.tokens), cfg.enable_spec);
         const moe_host::Plan full_p =
             moe_host::plan(layer_expert_bytes, experts, min_slots, full_resident_est,
-                           cfg.vram_budget_bytes, std::nullopt, pin_budget);
-        if (!full_p.infeasible && (full_p.cache_layers > 0 || full_p.host_layers > 0)) {
+                           cfg.vram_budget_bytes, std::nullopt);
+        if (full_p.cache_layers > 0 || full_p.host_layers > 0) {
             std::size_t total_expert_bytes = 0;
-            std::size_t moe_layers = 0;
-            for (const std::size_t b : layer_expert_bytes) {
-                total_expert_bytes += b;
-                if (b > 0) ++moe_layers;
-            }
+            for (const std::size_t b : layer_expert_bytes) total_expert_bytes += b;
             constexpr std::size_t k_pin_headroom_bytes = std::size_t{4} << 30;
-            if (total_expert_bytes <= pin_budget && pin_limit > k_pin_headroom_bytes &&
+            const std::size_t pin_limit = os::host_pin_limit_bytes();
+            if (pin_limit > k_pin_headroom_bytes &&
                 total_expert_bytes <= pin_limit - k_pin_headroom_bytes) {
-                const std::size_t vmm_overhead_bytes =
-                    moe_layers * moe_host::k_vmm_plane_overhead_per_layer_bytes;
-                const moe_host::Plan elastic_p = moe_host::plan(
-                    layer_expert_bytes, experts, min_slots, resident_est + vmm_overhead_bytes,
-                    cfg.vram_budget_bytes, std::nullopt, pin_budget);
-                if (elastic_p.cache_layers == 0 && elastic_p.host_layers == 0) {
-                    elastic_full = true;
-                } else {
-                    p = elastic_p;
-                }
+                elastic_full = true;
             }
         }
     }
@@ -1699,7 +1638,7 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
     const int backed_layers =
         residency.elastic_full ? model.num_layers : (moe_plan.host_layers + moe_plan.cache_layers);
     if (backed_layers > 0) {
-        w->moe_pinned.reserve(static_cast<std::size_t>(backed_layers) * 6);
+        w->moe_pinned.reserve(static_cast<std::size_t>(backed_layers) * 4);
     }
     if (moe_plan.host_layers > 0) {
         std::fprintf(stderr, "seppia[qwen4]: moe-host %d/%d layers zero-copy in pinned host RAM\n",

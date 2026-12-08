@@ -37,42 +37,34 @@ struct RenderCache {
 struct FormatData {
     Tokenizer tokenizer;
     JinjaTemplate chat_template;
-    ChatDialect dialect;
-    int32_t turn_open_id = -1;
-    int32_t turn_close_id = -1;
-    int32_t text_channel_id = -1;
-    int32_t thinking_channel_id = -1;
-    int32_t tool_json_channel_id = -1;
-    int32_t think_open_id = -1;
-    int32_t think_close_id = -1;
-    int32_t tool_open_id = -1;
-    int32_t tool_close_id = -1;
-    int32_t image_placeholder_id = -1;
+    int32_t message_model = -1;
+    int32_t message_user = -1;
+    int32_t message_system = -1;
+    int32_t message_tool = -1;
+    int32_t content_text = -1;
+    int32_t end_message = -1;
+    int32_t end_sampling = -1;
+    int32_t endoftext = -1;
+    bool is_chatml = false;
+    int32_t im_end = -1;
+    int32_t think_start = -1;
+    int32_t think_end = -1;
+    int32_t tool_start = -1;
+    int32_t tool_end = -1;
     std::unordered_set<int32_t> stop_ids;
-    std::vector<int32_t> grammar_hard_stop_ids;
     std::unordered_map<int32_t, int> content_kind;
     std::unique_ptr<RenderCache> cache = std::make_unique<RenderCache>();
-
-    bool is_inline_tags() const noexcept { return dialect.framing == ChatFraming::inline_tags; }
-    std::string_view think_open_tag() const noexcept {
-        return dialect.think_open.empty() ? std::string_view("<think>") : dialect.think_open;
-    }
-    std::string_view think_close_tag() const noexcept {
-        return dialect.think_close.empty() ? std::string_view("</think>") : dialect.think_close;
-    }
-    std::string_view tool_open_tag() const noexcept {
-        return dialect.tool_open.empty() ? std::string_view("<tool_call>") : dialect.tool_open;
-    }
-    std::string_view tool_close_tag() const noexcept {
-        return dialect.tool_close.empty() ? std::string_view("</tool_call>") : dialect.tool_close;
-    }
 };
 
-}
+}  // namespace detail
 
 namespace {
 
 constexpr std::string_view k_replacement = "\xEF\xBF\xBD";
+constexpr std::string_view k_think_open = "<think>";
+constexpr std::string_view k_think_close = "</think>";
+constexpr std::string_view k_tool_open = "<tool_call>";
+constexpr std::string_view k_tool_close = "</tool_call>";
 constexpr std::string_view k_function_open = "<function=";
 constexpr std::string_view k_function_close = "</function>";
 constexpr std::string_view k_param_open = "<parameter=";
@@ -414,7 +406,7 @@ Json content_parts(const Json& content) {
     return parts;
 }
 
-std::string_view quantized_effort(const Json& effort, bool thinking) {
+std::string_view chatml_effort(const Json& effort, bool thinking) {
     if (!thinking) return "off";
     if (effort.is_number()) {
         const double v = effort.get<double>();
@@ -482,7 +474,7 @@ std::vector<int32_t> encode_prompt(const detail::FormatData& fmt, const std::str
     return ids;
 }
 
-}
+}  // namespace
 
 Json normalize_effort(const Json& effort) {
     if (effort.is_null()) return effort;
@@ -530,158 +522,65 @@ std::vector<Delta> merge_deltas(const std::vector<Delta>& deltas) {
     return out;
 }
 
-const ChatDialect* ChatFormat::match_dialect(const Tokenizer& tokenizer,
-                                             std::span<const ChatDialect> dialects) noexcept {
-    for (const ChatDialect& d : dialects) {
-        if (d.probe_token.empty()) continue;
-        if (!tokenizer.token_id(d.probe_token).has_value()) continue;
-        if (!d.probe_token_alt.empty() && !tokenizer.token_id(d.probe_token_alt).has_value()) continue;
-        return &d;
-    }
-    return nullptr;
-}
-
-ChatFormat ChatFormat::from_parts(Tokenizer tokenizer, const std::string& chat_template,
-                                  const ChatDialect& dialect) {
-    if (dialect.require_template && chat_template.empty()) {
-        throw std::invalid_argument("tokenizer lacks a chat template");
-    }
+ChatFormat ChatFormat::from_parts(Tokenizer tokenizer, const std::string& chat_template) {
+    const bool has_inkling = tokenizer.token_id(k_message_model).has_value();
+    const bool has_chatml = !has_inkling && tokenizer.token_id("<|im_start|>").has_value() &&
+                            tokenizer.token_id("<|im_end|>").has_value();
+    if (has_chatml && chat_template.empty()) throw std::invalid_argument("chatml tokenizer lacks a chat template");
     auto data = std::make_shared<detail::FormatData>(detail::FormatData{
-        std::move(tokenizer),
-        JinjaTemplate(dialect.strip_generation_tags ? strip_generation(chat_template) : chat_template),
-        dialect,
-    });
+            std::move(tokenizer), JinjaTemplate(has_chatml ? strip_generation(chat_template) : chat_template)});
     const Tokenizer& tok = data->tokenizer;
-
-    for (const std::string_view stop : dialect.required_stops) {
-        if (!stop.empty()) data->stop_ids.insert(require_id(tok, stop));
+    if (has_chatml) {
+        data->is_chatml = true;
+        data->im_end = require_id(tok, "<|im_end|>");
+        if (const auto eot = tok.token_id(k_endoftext)) data->endoftext = *eot;
+        if (const auto ts = tok.token_id(k_think_open)) data->think_start = *ts;
+        if (const auto te = tok.token_id(k_think_close)) data->think_end = *te;
+        if (const auto cs = tok.token_id(k_tool_open)) data->tool_start = *cs;
+        if (const auto ce = tok.token_id(k_tool_close)) data->tool_end = *ce;
+        data->stop_ids = {data->im_end};
+        if (data->endoftext >= 0) data->stop_ids.insert(data->endoftext);
+        if (data->think_start >= 0) data->content_kind[data->think_start] = 1;
+        if (data->think_end >= 0) data->content_kind[data->think_end] = 2;
+        if (data->tool_start >= 0) data->content_kind[data->tool_start] = 4;
+        if (data->tool_end >= 0) data->content_kind[data->tool_end] = 2;
+        return ChatFormat(std::move(data));
     }
-    for (const std::string_view stop : dialect.optional_stops) {
-        if (!stop.empty()) {
-            if (const auto id = tok.token_id(stop)) data->stop_ids.insert(*id);
-        }
-    }
-
-    if (dialect.framing == ChatFraming::inline_tags) {
-        if (!dialect.think_open.empty()) {
-            if (const auto id = tok.token_id(dialect.think_open)) data->think_open_id = *id;
-        }
-        if (!dialect.think_close.empty()) {
-            if (const auto id = tok.token_id(dialect.think_close)) data->think_close_id = *id;
-        }
-        if (!dialect.tool_open.empty()) {
-            if (const auto id = tok.token_id(dialect.tool_open)) data->tool_open_id = *id;
-        }
-        if (!dialect.tool_close.empty()) {
-            if (const auto id = tok.token_id(dialect.tool_close)) data->tool_close_id = *id;
-        }
-        if (data->think_open_id >= 0) data->content_kind[data->think_open_id] = 1;
-        if (data->think_close_id >= 0) data->content_kind[data->think_close_id] = 2;
-        if (data->tool_open_id >= 0) data->content_kind[data->tool_open_id] = 4;
-        if (data->tool_close_id >= 0) data->content_kind[data->tool_close_id] = 2;
-    } else {
-        if (!dialect.turn_open.empty()) data->turn_open_id = require_id(tok, dialect.turn_open);
-        if (!dialect.turn_close.empty()) data->turn_close_id = require_id(tok, dialect.turn_close);
-        if (!dialect.text_channel.empty()) {
-            data->text_channel_id = require_id(tok, dialect.text_channel);
-            data->content_kind[data->text_channel_id] = 2;
-        }
-        if (!dialect.thinking_channel.empty()) {
-            data->thinking_channel_id = require_id(tok, dialect.thinking_channel);
-            data->content_kind[data->thinking_channel_id] = 1;
-        }
-        if (!dialect.tool_error_channel.empty()) {
-            data->content_kind[require_id(tok, dialect.tool_error_channel)] = 2;
-        }
-        if (!dialect.tool_text_channel.empty()) {
-            data->content_kind[require_id(tok, dialect.tool_text_channel)] = 2;
-        }
-        if (!dialect.tool_json_channel.empty()) {
-            data->tool_json_channel_id = require_id(tok, dialect.tool_json_channel);
-            data->content_kind[data->tool_json_channel_id] = 3;
-        }
-    }
-
-    bool explicit_hard_stops = false;
-    for (const std::string_view stop : dialect.grammar_hard_stops) {
-        if (stop.empty()) continue;
-        explicit_hard_stops = true;
-        if (const auto id = tok.token_id(stop)) {
-            if (std::find(data->grammar_hard_stop_ids.begin(), data->grammar_hard_stop_ids.end(), *id) ==
-                data->grammar_hard_stop_ids.end()) {
-                data->grammar_hard_stop_ids.push_back(*id);
-            }
-        }
-    }
-    if (!explicit_hard_stops) {
-        data->grammar_hard_stop_ids.assign(data->stop_ids.begin(), data->stop_ids.end());
-    }
-    std::sort(data->grammar_hard_stop_ids.begin(), data->grammar_hard_stop_ids.end());
-
-    if (!dialect.image_placeholder.empty()) {
-        if (const auto id = tok.token_id(dialect.image_placeholder)) {
-            data->image_placeholder_id = *id;
-        }
-    }
-    if (data->image_placeholder_id < 0) {
-        data->image_placeholder_id = dialect.fallback_image_placeholder_id;
-    }
-
+    data->message_model = require_id(tok, k_message_model);
+    data->message_user = require_id(tok, k_message_user);
+    data->message_system = require_id(tok, k_message_system);
+    data->message_tool = require_id(tok, k_message_tool);
+    data->content_text = require_id(tok, k_content_text);
+    data->end_message = require_id(tok, k_end_message);
+    data->end_sampling = require_id(tok, k_end_sampling);
+    data->endoftext = require_id(tok, k_endoftext);
+    data->stop_ids = {data->end_sampling, data->endoftext, data->message_user, data->message_system,
+                      data->message_tool};
+    data->content_kind = {{require_id(tok, k_content_thinking), 1},
+                                                {data->content_text, 2},
+                                                {require_id(tok, k_content_tool_error), 2},
+                                                {require_id(tok, k_content_invoke_tool_text), 2},
+                                                {require_id(tok, k_content_invoke_tool_json), 3}};
     return ChatFormat(std::move(data));
 }
 
-ChatFormat ChatFormat::from_parts(Tokenizer tokenizer, const std::string& chat_template,
-                                  std::span<const ChatDialect> dialects) {
-    const ChatDialect* matched = match_dialect(tokenizer, dialects);
-    if (matched == nullptr) {
-        throw std::invalid_argument("tokenizer does not match any registered chat dialect");
-    }
-    return from_parts(std::move(tokenizer), chat_template, *matched);
-}
-
-namespace {
-
-template <class DialectArg>
-ChatFormat load_from_gguf(const gguf::File& file, DialectArg&& dialect_arg) {
+ChatFormat ChatFormat::from_gguf(const gguf::File& file) {
     const auto tmpl = file.kv_string("tokenizer.chat_template");
     if (!tmpl || tmpl->empty()) throw std::invalid_argument("gguf: missing tokenizer.chat_template");
-    return ChatFormat::from_parts(Tokenizer::from_gguf(file), std::string(*tmpl),
-                                  std::forward<DialectArg>(dialect_arg));
+    return from_parts(Tokenizer::from_gguf(file), std::string(*tmpl));
 }
 
-template <class DialectArg>
-ChatFormat load_from_path(const std::filesystem::path& model_path, DialectArg&& dialect_arg) {
+ChatFormat ChatFormat::load(const std::filesystem::path& model_path) {
     if (std::filesystem::is_regular_file(model_path)) {
         const gguf::File file(model_path);
-        return ChatFormat::from_gguf(file, std::forward<DialectArg>(dialect_arg));
+        return from_gguf(file);
     }
     const auto jinja_path = model_path / "chat_template.jinja";
     const std::string tmpl = std::filesystem::exists(jinja_path) ? os::read_text(jinja_path) : std::string{};
-    return ChatFormat::from_parts(Tokenizer::load(model_path), tmpl, std::forward<DialectArg>(dialect_arg));
-}
-
-}
-
-ChatFormat ChatFormat::from_gguf(const gguf::File& file, const ChatDialect& dialect) {
-    return load_from_gguf(file, dialect);
-}
-
-ChatFormat ChatFormat::from_gguf(const gguf::File& file, std::span<const ChatDialect> dialects) {
-    return load_from_gguf(file, dialects);
-}
-
-ChatFormat ChatFormat::load(const std::filesystem::path& model_path, const ChatDialect& dialect) {
-    return load_from_path(model_path, dialect);
-}
-
-ChatFormat ChatFormat::load(const std::filesystem::path& model_path,
-                            std::span<const ChatDialect> dialects) {
-    return load_from_path(model_path, dialects);
+    return from_parts(Tokenizer::load(model_path), tmpl);
 }
 
 const Tokenizer& ChatFormat::tokenizer() const { return data_->tokenizer; }
-const ChatDialect& ChatFormat::dialect() const noexcept { return data_->dialect; }
-int32_t ChatFormat::image_placeholder_id() const noexcept { return data_->image_placeholder_id; }
 
 std::vector<int32_t> ChatFormat::stop_ids() const {
     std::vector<int32_t> ids(data_->stop_ids.begin(), data_->stop_ids.end());
@@ -690,42 +589,27 @@ std::vector<int32_t> ChatFormat::stop_ids() const {
 }
 
 std::vector<int32_t> ChatFormat::no_thinking_prefill() const {
-    if (data_->is_inline_tags()) {
-        if (data_->think_open_id >= 0 && data_->think_close_id >= 0) {
-            return {data_->think_open_id, data_->think_close_id};
-        }
+    if (data_->is_chatml) {
+        if (data_->think_start >= 0 && data_->think_end >= 0) return {data_->think_start, data_->think_end};
         return {};
     }
-    std::vector<int32_t> ids;
-    if (data_->turn_open_id >= 0) ids.push_back(data_->turn_open_id);
-    if (data_->text_channel_id >= 0) ids.push_back(data_->text_channel_id);
-    return ids;
+    return {data_->message_model, data_->content_text};
 }
 
 ChatFormat::GrammarSpec ChatFormat::grammar_spec() const {
     GrammarSpec spec{};
-    spec.is_inline_tags = data_->is_inline_tags();
-    spec.hard_stop_ids = data_->grammar_hard_stop_ids;
-    if (data_->is_inline_tags()) {
-        if (data_->think_open_id >= 0) spec.think_open_token = data_->think_open_id;
-        if (data_->think_close_id >= 0) {
-            spec.trigger_token = data_->think_close_id;
-            spec.think_close_token = data_->think_close_id;
-        }
-        if (data_->tool_open_id >= 0) spec.tool_open_token = data_->tool_open_id;
-        if (data_->tool_close_id >= 0) spec.tool_close_token = data_->tool_close_id;
+    if (data_->is_chatml) {
+        if (data_->think_end >= 0) spec.trigger_token = data_->think_end;
+        spec.hard_stop_ids = stop_ids();
         return spec;
     }
-    if (data_->turn_open_id >= 0) spec.turn_open_token = data_->turn_open_id;
-    if (data_->text_channel_id >= 0) spec.trigger_token = data_->text_channel_id;
-    if (data_->thinking_channel_id >= 0) spec.think_open_token = data_->thinking_channel_id;
-    if (data_->turn_close_id >= 0) {
-        spec.soft_stop_token = data_->turn_close_id;
-        spec.think_close_token = data_->turn_close_id;
+    if (data_->content_text >= 0) spec.trigger_token = data_->content_text;
+    if (data_->end_message >= 0) spec.soft_stop_token = data_->end_message;
+    if (data_->end_sampling >= 0) spec.hard_stop_ids.push_back(data_->end_sampling);
+    if (data_->endoftext >= 0 && data_->endoftext != data_->end_sampling) {
+        spec.hard_stop_ids.push_back(data_->endoftext);
     }
-    if (data_->tool_json_channel_id >= 0) {
-        spec.tool_json_channel_token = data_->tool_json_channel_id;
-    }
+    std::sort(spec.hard_stop_ids.begin(), spec.hard_stop_ids.end());
     return spec;
 }
 
@@ -734,12 +618,9 @@ std::string ChatFormat::decode(std::span<const int32_t> ids) const { return data
 RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const ChatOptions& options) const {
     Json msgs = normalize_messages(messages);
     if (!tools.is_null() && !tools.is_array()) throw ChatError("'tools' must be a list", "tools");
-    const ChatDialect& d = data_->dialect;
-    const bool quant_effort = d.effort_policy == EffortPolicy::quantized_four_tier;
-    const bool effort_off_alias =
-        quant_effort && options.reasoning_effort.is_string() &&
-        uni::py_lower(uni::py_strip(options.reasoning_effort.get_ref<const std::string&>())) == "off";
-    const Json effort = normalize_effort(effort_off_alias ? Json("none") : options.reasoning_effort);
+    const bool chatml_off = data_->is_chatml && options.reasoning_effort.is_string() &&
+                            uni::py_lower(uni::py_strip(options.reasoning_effort.get_ref<const std::string&>())) == "off";
+    const Json effort = normalize_effort(chatml_off ? Json("none") : options.reasoning_effort);
 
     Json context = Json::object();
     if (!options.template_kwargs.is_null() && !options.template_kwargs.is_object()) {
@@ -776,36 +657,32 @@ RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const
     context["messages"] = std::move(msgs);
     context["tools"] = std::move(tool_schemas);
     context["documents"] = nullptr;
-    context["add_generation_prompt"] = d.add_generation_prompt;
+    context["add_generation_prompt"] = false;
     context["reasoning_effort"] = effort;
 
-    if (d.normalize_content_parts) {
+    RenderedPrompt prompt;
+    std::string_view chatml_level;
+    if (data_->is_chatml) {
+        chatml_level = chatml_effort(effort, py::truthy(options.enable_thinking));
         for (Json& m : context["messages"]) {
             if (const auto it = m.find("content"); it != m.end()) *it = content_parts(*it);
         }
-    }
-
-    RenderedPrompt prompt;
-    std::string_view tier_level;
-    if (quant_effort) {
-        tier_level = quantized_effort(effort, py::truthy(options.enable_thinking));
-        context["enable_thinking"] = tier_level != "off";
-        context["reasoning_effort"] = std::string(tier_level);
+        context["add_generation_prompt"] = true;
+        context["enable_thinking"] = chatml_level != "off";
+        context["reasoning_effort"] = std::string(chatml_level);
     }
     try {
         prompt.text = data_->chat_template.render(context);
     } catch (const TemplateError& e) {
         throw ChatError(std::string("chat template error: ") + e.what());
     }
-    if (data_->is_inline_tags()) {
-        if (data_->think_open_id >= 0 && data_->think_close_id >= 0) {
-            const bool thinking_off = quant_effort ? (tier_level == "off") : !py::truthy(options.enable_thinking);
-            prompt.prefill_ids =
-                thinking_off ? no_thinking_prefill() : std::vector<int32_t>{data_->think_open_id};
+    if (data_->is_chatml) {
+        if (data_->think_start >= 0 && data_->think_end >= 0) {
+            prompt.prefill_ids = chatml_level == "off" ? no_thinking_prefill() : std::vector<int32_t>{data_->think_start};
         }
-    } else if (!py::truthy(options.enable_thinking) && !options.force_tool_call) {
-        prompt.text += d.turn_open;
-        prompt.text += d.text_channel;
+    } else if (!py::truthy(options.enable_thinking)) {
+        prompt.text += k_message_model;
+        prompt.text += k_content_text;
         prompt.prefill_ids = no_thinking_prefill();
     }
     prompt.ids = encode_prompt(*data_, prompt.text);
@@ -814,11 +691,10 @@ RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const
 
 StreamParser ChatFormat::parser(std::span<const int32_t> prefill_ids, StreamOptions options) const {
     StreamParser p(data_, std::move(options));
-    if (data_->is_inline_tags()) p.begin_body(StreamParser::Kind::text);
+    if (data_->is_chatml) p.begin_body(StreamParser::Kind::text);
     std::vector<Delta> discard;
     for (const int32_t t : prefill_ids) p.feed(t, discard);
     p.num_tokens_ = 0;
-    p.reasoning_tokens_ = 0;
     return p;
 }
 
@@ -849,8 +725,7 @@ StreamParser::StreamParser(std::shared_ptr<const detail::FormatData> fmt, Stream
       new_id_(options.id_factory ? std::move(options.id_factory) : std::function<std::string()>(random_call_id)),
       tools_(std::move(options.tools)),
       accumulate_(options.accumulate),
-      parse_think_tags_(options.parse_think_tags),
-      parallel_tool_calls_(options.parallel_tool_calls) {
+      parse_think_tags_(options.parse_think_tags) {
     std::size_t longest = 1;
     bool any = false;
     for (auto& s : options.stop) {
@@ -863,7 +738,7 @@ StreamParser::StreamParser(std::shared_ptr<const detail::FormatData> fmt, Stream
     hold_len_ = longest - 1;
 }
 
-Completion StreamParser::result() const { return Completion{reasoning_, content_, tool_calls_, finish_reason_, matched_stop_, reasoning_tokens_}; }
+Completion StreamParser::result() const { return Completion{reasoning_, content_, tool_calls_, finish_reason_, matched_stop_}; }
 
 std::string StreamParser::decode_ids(std::span<const int32_t> ids) const { return fmt_->tokenizer.decode_lossy(ids); }
 
@@ -877,16 +752,15 @@ void StreamParser::feed(int32_t tok, std::vector<Delta>& out) {
         return;
     }
     if (const auto kind = fmt.content_kind.find(tok); kind != fmt.content_kind.end()) {
-        if (fmt.is_inline_tags() && state_ == State::body) {
-            const bool stay_literal = (kind_ == Kind::thinking && tok != fmt.think_close_id) ||
-                                      (kind_ == Kind::tool_xml && tok != fmt.tool_close_id && tok != fmt.tool_open_id);
+        if (fmt.is_chatml && state_ == State::body) {
+            const bool stay_literal = (kind_ == Kind::thinking && tok != fmt.think_end) ||
+                                      (kind_ == Kind::tool_xml && tok != fmt.tool_end && tok != fmt.tool_start);
             if (stay_literal) {
-                if (kind_ == Kind::thinking) ++reasoning_tokens_;
                 const std::string text = detok_push(tok);
                 if (!text.empty()) route(text, out);
                 return;
             }
-            if (kind_ == Kind::text && tok == fmt.tool_close_id) return;
+            if (kind_ == Kind::text && tok == fmt.tool_end) return;
         }
         if (state_ == State::body) {
             end_body(out);
@@ -900,11 +774,11 @@ void StreamParser::feed(int32_t tok, std::vector<Delta>& out) {
         return;
     }
     if (fmt.tokenizer.is_special(tok)) {
-        if (fmt.turn_open_id >= 0 && tok == fmt.turn_open_id) {
+        if (tok == fmt.message_model) {
             end_body(out);
             state_ = State::header;
             header_ids_.clear();
-        } else if (fmt.turn_close_id >= 0 && tok == fmt.turn_close_id) {
+        } else if (tok == fmt.end_message) {
             end_body(out);
             state_ = State::outside;
         }
@@ -913,7 +787,6 @@ void StreamParser::feed(int32_t tok, std::vector<Delta>& out) {
     if (state_ == State::header) {
         if (header_ids_.size() < k_max_header_tokens) header_ids_.push_back(tok);
     } else if (state_ == State::body) {
-        if (kind_ == Kind::thinking || in_think_tag_) ++reasoning_tokens_;
         const std::string text = detok_push(tok);
         if (!text.empty()) route(text, out);
     }
@@ -927,11 +800,9 @@ std::vector<Delta> StreamParser::feed(int32_t tok) {
 
 void StreamParser::finish(std::vector<Delta>& out) {
     if (finish_reason_) return;
-    if (!(saw_stop_token_ || stopped_by_string_ || stopped_by_tool_limit_)) end_body(out);
+    if (!(saw_stop_token_ || stopped_by_string_)) end_body(out);
     if (stopped_by_string_) {
         finish_reason_ = "stop";
-    } else if (stopped_by_tool_limit_) {
-        finish_reason_ = "tool_calls";
     } else if (saw_stop_token_) {
         finish_reason_ = tool_call_count_ == 0 ? "stop" : "tool_calls";
     } else {
@@ -1034,8 +905,8 @@ void StreamParser::route(std::string_view text, std::vector<Delta>& out) {
     if (kind_ == Kind::thinking) {
         emit_reasoning(text, out);
     } else if (kind_ == Kind::text) {
-        if (fmt_->is_inline_tags() && !fmt_->dialect.tool_open.empty()) {
-            push_inline_tool_text(text, out);
+        if (fmt_->is_chatml) {
+            push_chatml_text(text, out);
         } else {
             route_text(text, out);
         }
@@ -1074,7 +945,7 @@ std::string StreamParser::Trim::push(std::string_view text) {
 void StreamParser::emit_reasoning(std::string_view text, std::vector<Delta>& out) {
     if (text.empty()) return;
     std::string trimmed;
-    if (fmt_->dialect.trim_stream_text) {
+    if (fmt_->is_chatml) {
         trimmed = trim_reasoning_.push(text);
         text = trimmed;
         if (text.empty()) return;
@@ -1086,7 +957,7 @@ void StreamParser::emit_reasoning(std::string_view text, std::vector<Delta>& out
 void StreamParser::emit_content(std::string_view text, std::vector<Delta>& out) {
     if (text.empty()) return;
     std::string trimmed;
-    if (fmt_->dialect.trim_stream_text) {
+    if (fmt_->is_chatml) {
         trimmed = trim_content_.push(text);
         text = trimmed;
         if (text.empty()) return;
@@ -1129,7 +1000,7 @@ void StreamParser::push_think_tagged(std::string_view text, std::vector<Delta>& 
     std::size_t pos = 0;
     while (pos < tag_buf_.size() && !stopped_by_string_) {
         const std::string_view rem(tag_buf_.data() + pos, tag_buf_.size() - pos);
-        const std::string_view target = in_think_tag_ ? fmt_->think_close_tag() : fmt_->think_open_tag();
+        const std::string_view target = in_think_tag_ ? k_think_close : k_think_open;
         const std::size_t hit = rem.find(target);
         if (hit != std::string_view::npos) {
             if (hit > 0) {
@@ -1227,7 +1098,6 @@ void StreamParser::close_tool(std::vector<Delta>& out) {
     tool_.reset();
     if (t.prefix_matched) {
         flush_pending_args(t, out);
-        if (!parallel_tool_calls_ && tool_call_count_ >= 1) stopped_by_tool_limit_ = true;
         return;
     }
     std::string name = t.header;
@@ -1249,15 +1119,13 @@ void StreamParser::close_tool(std::vector<Delta>& out) {
     t.name = name;
     announce_tool(t, out);
     emit_tool_args(t, arguments, out);
-    if (!parallel_tool_calls_ && tool_call_count_ >= 1) stopped_by_tool_limit_ = true;
 }
 
-void StreamParser::push_inline_tool_text(std::string_view text, std::vector<Delta>& out) {
-    const std::string_view tool_open = fmt_->tool_open_tag();
+void StreamParser::push_chatml_text(std::string_view text, std::vector<Delta>& out) {
     tool_tag_buf_.append(text);
-    const std::size_t hit = tool_tag_buf_.find(tool_open);
+    const std::size_t hit = tool_tag_buf_.find(k_tool_open);
     if (hit == std::string::npos) {
-        const std::size_t safe = tool_tag_buf_.size() - partial_tag_suffix(tool_tag_buf_, tool_open);
+        const std::size_t safe = tool_tag_buf_.size() - partial_tag_suffix(tool_tag_buf_, k_tool_open);
         if (safe == 0) return;
         const std::string head = tool_tag_buf_.substr(0, safe);
         tool_tag_buf_.erase(0, safe);
@@ -1265,7 +1133,7 @@ void StreamParser::push_inline_tool_text(std::string_view text, std::vector<Delt
         return;
     }
     const std::string head = tool_tag_buf_.substr(0, hit);
-    const std::string rest = tool_tag_buf_.substr(hit + tool_open.size());
+    const std::string rest = tool_tag_buf_.substr(hit + k_tool_open.size());
     tool_tag_buf_.clear();
     route_text(head, out);
     if (stopped_by_string_) return;
@@ -1279,20 +1147,18 @@ void StreamParser::push_inline_tool_text(std::string_view text, std::vector<Delt
 
 void StreamParser::push_xml(std::string_view text, std::vector<Delta>& out) {
     xml_.buf.append(text);
-    while (kind_ == Kind::tool_xml && !stopped_by_tool_limit_ && step_xml(out)) {
+    while (kind_ == Kind::tool_xml && step_xml(out)) {
     }
 }
 
 bool StreamParser::step_xml(std::vector<Delta>& out) {
-    const std::string_view tool_open = fmt_->tool_open_tag();
-    const std::string_view tool_close = fmt_->tool_close_tag();
     XmlState& x = xml_;
     using Phase = XmlState::Phase;
     if (x.phase == Phase::raw || x.phase == Phase::value) {
         const bool raw = x.phase == Phase::raw;
         std::size_t end = std::string::npos;
         std::string_view tag;
-        for (const std::string_view t : {tool_close, k_param_close, k_function_close, k_param_open}) {
+        for (const std::string_view t : {k_tool_close, k_param_close, k_function_close, k_param_open}) {
             const std::size_t at = x.buf.find(t, x.scanned);
             if (at < end) {
                 end = at;
@@ -1301,8 +1167,7 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
             if (raw) break;
         }
         if (end == std::string::npos) {
-            const std::size_t max_tag = std::max(k_param_close.size(), tool_close.size());
-            x.scanned = x.buf.size() - std::min(x.buf.size(), max_tag);
+            x.scanned = x.buf.size() - std::min(x.buf.size(), k_param_close.size());
             return false;
         }
         if (raw) {
@@ -1316,7 +1181,7 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
     }
     erase_ws(x.buf);
     if (x.buf.empty()) return false;
-    if (x.buf.starts_with(tool_close)) {
+    if (x.buf.starts_with(k_tool_close)) {
         if (x.phase == Phase::function) {
             close_function(out);
             x.phase = Phase::open;
@@ -1325,8 +1190,8 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
         return false;
     }
     if (x.phase == Phase::open) {
-        if (x.buf.starts_with(tool_open)) {
-            x.buf.erase(0, tool_open.size());
+        if (x.buf.starts_with(k_tool_open)) {
+            x.buf.erase(0, k_tool_open.size());
             return true;
         }
         if (x.buf.starts_with(k_function_open)) {
@@ -1338,7 +1203,7 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
             x.phase = Phase::function;
             return true;
         }
-        if (is_partial(x.buf, k_function_open) || is_partial(x.buf, tool_close) || is_partial(x.buf, tool_open)) {
+        if (is_partial(x.buf, k_function_open) || is_partial(x.buf, k_tool_close) || is_partial(x.buf, k_tool_open)) {
             return false;
         }
         if (!x.any_function) {
@@ -1365,7 +1230,7 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
         return true;
     }
     if (is_partial(x.buf, k_param_open) || is_partial(x.buf, k_function_close) || is_partial(x.buf, k_function_open) ||
-        is_partial(x.buf, tool_close)) {
+        is_partial(x.buf, k_tool_close)) {
         return false;
     }
     erase_to_tag(x.buf);
@@ -1373,13 +1238,12 @@ bool StreamParser::step_xml(std::vector<Delta>& out) {
 }
 
 void StreamParser::leave_xml(std::size_t close_at, std::vector<Delta>& out) {
-    const std::string rest = xml_.buf.substr(close_at + fmt_->tool_close_tag().size());
+    const std::string rest = xml_.buf.substr(close_at + k_tool_close.size());
     xml_.buf.resize(close_at);
     close_xml(out);
     kind_ = Kind::text;
     trim_reasoning_ = Trim{};
     trim_content_ = Trim{};
-    if (stopped_by_tool_limit_) return;
     if (!rest.empty()) route(rest, out);
 }
 
@@ -1423,10 +1287,7 @@ void StreamParser::emit_param(std::string_view value, std::vector<Delta>& out) {
 }
 
 void StreamParser::close_function(std::vector<Delta>& out) {
-    if (tool_) {
-        emit_tool_args(*tool_, xml_.any_param ? "}" : "{}", out);
-        if (!parallel_tool_calls_ && tool_call_count_ >= 1) stopped_by_tool_limit_ = true;
-    }
+    if (tool_) emit_tool_args(*tool_, xml_.any_param ? "}" : "{}", out);
     tool_.reset();
     xml_.any_param = false;
 }
@@ -1465,7 +1326,6 @@ void StreamParser::close_raw(std::string_view body, std::vector<Delta>& out) {
     t.name = name->get<std::string>();
     announce_tool(t, out);
     emit_tool_args(t, py::json_dumps(args.is_object() ? args : Json::object()), out);
-    if (!parallel_tool_calls_ && tool_call_count_ >= 1) stopped_by_tool_limit_ = true;
 }
 
-}
+}  // namespace seppia::text

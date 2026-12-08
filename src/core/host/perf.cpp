@@ -9,7 +9,7 @@ namespace {
 std::string format_gate(const Gate& g) {
     if (!g.seen) return "N/A";
     if (!g.off) return "ON";
-    return "OFF(" + (g.reason.empty() ? std::string("unknown") : g.reason) + ")";
+    return std::string("OFF(") + (g.reason ? g.reason : "unknown") + ")";
 }
 
 void write_stderr(std::string_view line) {
@@ -75,7 +75,7 @@ void State::emit(const Summary& s) const {
     };
     for (const auto& [name, g] : gates) {
         if (g->warn_off) {
-            add_warn(std::string(name) + "=OFF(" + (g->reason.empty() ? std::string("unknown") : g->reason) + ")");
+            add_warn(std::string(name) + "=OFF(" + (g->reason ? g->reason : "unknown") + ")");
         }
     }
     {

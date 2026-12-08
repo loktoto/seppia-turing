@@ -4,7 +4,6 @@
 #include "core/host/parse.h"
 #include "engine/cuda/validate.h"
 #include "seppia/engine.h"
-#include "models/common/registry.h"
 #include "text/chat.h"
 
 #include <nlohmann/json.hpp>
@@ -336,7 +335,7 @@ int run_record_logits(const Options& opt, const std::filesystem::path& prompts_p
                       const std::filesystem::path& out_path, int decode_steps,
                       const std::string& effort) {
     const nlohmann::json prompts = load_json(prompts_path);
-    const text::ChatFormat fmt = models::load_chat_format(opt.model_path);
+    const text::ChatFormat fmt = text::ChatFormat::load(opt.model_path);
     validate::LogitsSession session(opt);
 
     nlohmann::ordered_json header_cases = nlohmann::ordered_json::array();
@@ -494,7 +493,7 @@ int run_gen_prompts(const Options& opt, const std::filesystem::path& prompts_pat
                     const std::string& effort, double temperature,
                     const std::filesystem::path& json_out) {
     const nlohmann::json prompts = load_json(prompts_path);
-    const text::ChatFormat fmt = models::load_chat_format(opt.model_path);
+    const text::ChatFormat fmt = text::ChatFormat::load(opt.model_path);
     const std::vector<int32_t> stop = fmt.stop_ids();
     auto engine = open_engine(opt);
     const LiveStats live = engine->live_stats();

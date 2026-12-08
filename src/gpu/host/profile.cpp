@@ -286,42 +286,10 @@ Profile pick(const Facts& facts, Preset preset, const Overrides& overrides, cons
     if (po.l2_hints) p.precision.paths.l2_hints = *po.l2_hints;
     if (po.pdl) p.precision.paths.pdl = *po.pdl;
 
-    if (p.precision.paths.l2_hints == L2HintMode::evict_first && !facts.has_l2_evict_first) {
-        throw std::invalid_argument("gpu::pick: l2_hints=evict_first is unsupported (" +
-                                    l2_hints_off_reason(facts) + ")");
-    }
     if (const char* err = unsupported_path_reason(p.precision.paths, facts)) {
         throw std::invalid_argument(err);
     }
     return p;
-}
-
-std::string format_cuda_version(int version) {
-    if (version <= 0) return {};
-    return std::to_string(version / 1000) + "." + std::to_string((version % 1000) / 10);
-}
-
-std::string l2_hints_build_off_reason(int cuda_toolkit_version) {
-    if (cuda_toolkit_version >= 13040) return "disabled at build time (SEPPIA_L2_HINTS=0)";
-    if (cuda_toolkit_version <= 0) return "needs CUDA 13.4+ toolkit";
-    return "built with CUDA " + format_cuda_version(cuda_toolkit_version) + ", needs 13.4+";
-}
-
-std::string l2_hints_off_reason(const Facts& facts) {
-    if (facts.has_l2_evict_first) return "disabled by profile";
-    if (!facts.has_l2_hints_compiled) return l2_hints_build_off_reason(facts.cuda_toolkit_version);
-    if (facts.cc() < 80) return "requires sm_80+";
-    if (facts.cuda_runtime_version < 13040) {
-        return facts.cuda_runtime_version > 0
-                   ? "runtime " + format_cuda_version(facts.cuda_runtime_version) + ", needs 13.4+"
-                   : "runtime < 13.4";
-    }
-    if (facts.cuda_driver_version < 12040) {
-        return facts.cuda_driver_version > 0
-                   ? "driver " + format_cuda_version(facts.cuda_driver_version) + ", needs 12.4+"
-                   : "driver < 12.4";
-    }
-    return "unsupported on this GPU/driver";
 }
 
 std::string describe(const Precision& p) {

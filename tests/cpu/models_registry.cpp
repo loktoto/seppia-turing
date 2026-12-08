@@ -1,8 +1,5 @@
 #include "core/host/log.h"
 #include "models/common/registry.h"
-#include "inkling2_chat_fixture.h"
-#include "qwen4_chat_fixture.h"
-#include "text/chat.h"
 #include "gguf_writer.h"
 #include "test_support.h"
 
@@ -133,47 +130,6 @@ void test_log_ring_buffer() {
     SEPPIA_TEST_EQ(tail5.front().message, std::string("ring_msg_245"));
 }
 
-
-void test_family_table_and_chat_format() {
-    const auto fams = models::families();
-    SEPPIA_TEST_CHECK(fams.size() >= std::size_t{6});
-
-    const models::Family* ink = models::find_family(models::ArchFamily::inkling2);
-    const models::Family* q4 = models::find_family(models::ArchFamily::qwen4);
-    SEPPIA_TEST_CHECK(ink != nullptr && ink->default_config != nullptr && ink->chat_dialect != nullptr);
-    SEPPIA_TEST_CHECK(q4 != nullptr && q4->default_config != nullptr && q4->chat_dialect != nullptr);
-    SEPPIA_TEST_EQ(models::probe_family("Inkling2ForConditionalGeneration"), ink);
-    SEPPIA_TEST_EQ(models::probe_family("Qwen4MoeForConditionalGeneration"), q4);
-    SEPPIA_TEST_CHECK(models::probe_family("does_not_exist") == nullptr);
-    SEPPIA_TEST_EQ(ink->chat_dialect().name, std::string_view("inkling2"));
-    SEPPIA_TEST_EQ(q4->chat_dialect().name, std::string_view("chatml"));
-
-    const auto tmp = std::filesystem::temp_directory_path() / "seppia_test_registry_chat";
-    std::filesystem::remove_all(tmp);
-
-    const auto ink_dir = tmp / "ink";
-    std::filesystem::create_directories(ink_dir);
-    {
-        std::ofstream(ink_dir / "config.json") << R"({"model_type":"inkling2"})";
-        std::ofstream(ink_dir / "tokenizer.json") << test::make_byte_tokenizer_json(test::k_inkling2_specials);
-        std::ofstream(ink_dir / "chat_template.jinja") << "{{ messages[0].content }}";
-    }
-    const text::ChatFormat ink_fmt = models::load_chat_format(ink_dir);
-    SEPPIA_TEST_EQ(ink_fmt.dialect().name, std::string_view("inkling2"));
-
-    const auto q4_dir = tmp / "q4";
-    std::filesystem::create_directories(q4_dir);
-    {
-        std::ofstream(q4_dir / "config.json") << R"({"model_type":"qwen4_moe"})";
-        std::ofstream(q4_dir / "tokenizer.json") << test::make_byte_tokenizer_json(test::k_qwen4_specials);
-        std::ofstream(q4_dir / "chat_template.jinja") << test::k_qwen4_chat_template;
-    }
-    const text::ChatFormat q4_fmt = models::load_chat_format(q4_dir);
-    SEPPIA_TEST_EQ(q4_fmt.dialect().name, std::string_view("chatml"));
-
-    std::filesystem::remove_all(tmp);
-}
-
 }
 
 int main() {
@@ -181,7 +137,6 @@ int main() {
         test_classify_arch();
         test_detect_config_json();
         test_detect_gguf();
-        test_family_table_and_chat_format();
         test_log_ring_buffer();
     });
 }

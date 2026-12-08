@@ -2,7 +2,6 @@
 #include "cli/bench_suite.h"
 #include "cli/commands.h"
 #include "seppia/engine.h"
-#include "models/common/registry.h"
 #include "text/chat.h"
 
 #include <nlohmann/json.hpp>
@@ -171,7 +170,7 @@ int bench(int argc, char** argv) {
                     engine->max_ctx_tokens());
         std::fflush(stdout);
 
-        const text::ChatFormat fmt = models::load_chat_format(options.model_path);
+        const text::ChatFormat fmt = text::ChatFormat::load(options.model_path);
         if (mask.smoke) {
             return run_smoke(*engine, fmt, tokens, runs, temperature, effort, json_out);
         }

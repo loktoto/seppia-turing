@@ -1,6 +1,5 @@
 #pragma once
 
-#include "kernels/common/expert_types.h"
 #include "seppia/types.h"
 
 #include <array>
@@ -75,7 +74,23 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, 
     {"exl3", DenseFormat::exl3},
 });
 
-using kernels::ExpertFormat;
+enum class ExpertFormat : uint8_t {
+    nvfp4,
+    mxfp8,
+    bf16,
+    fp8,
+    int8,
+    q4_0,
+    q5_0,
+    q8_0,
+    q4_k,
+    q5_k,
+    q6_k,
+    iq4_nl,
+    iq4_xs,
+    mxfp4,
+    exl3,
+};
 
 inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
     {"nvfp4", ExpertFormat::nvfp4},
@@ -106,12 +121,24 @@ inline constexpr auto k_exl3_dense_names =
         {"q8_0", Exl3DenseMode::q8_0},
     });
 
-using kernels::Exl3Codebook;
-using kernels::GateUpLayout;
-using kernels::k_exl3_flag_moe_strips;
-using kernels::k_exl3_flag_shared_w13_suh;
-using kernels::k_exl3_flag_strips;
-using kernels::k_exl3_mcg_mult;
+enum class Exl3Codebook : uint8_t {
+    inst3 = 0,
+    mcg = 1,
+    mul1 = 2,
+};
+
+inline constexpr uint32_t k_exl3_mcg_mult = 0xCBAC1FEDu;
+inline constexpr uint8_t k_exl3_flag_strips = 1u << 0;
+inline constexpr uint8_t k_exl3_flag_shared_w13_suh = 1u << 1;
+inline constexpr uint8_t k_exl3_flag_moe_strips = 1u << 2;
+static_assert((k_exl3_flag_strips & k_exl3_flag_shared_w13_suh) == 0u);
+static_assert((k_exl3_flag_strips & k_exl3_flag_moe_strips) == 0u);
+static_assert((k_exl3_flag_shared_w13_suh & k_exl3_flag_moe_strips) == 0u);
+
+enum class GateUpLayout : uint8_t {
+    interleaved,
+    split,
+};
 
 struct Dense {
     const void* data = nullptr;
@@ -129,7 +156,23 @@ struct Dense {
     int map_strips = 0;
 };
 
-using kernels::Expert;
+struct Expert {
+    const void* w13 = nullptr;
+    const void* w13_scale = nullptr;
+    const float* w13_factor = nullptr;
+    const void* w2 = nullptr;
+    const void* w2_scale = nullptr;
+    const float* w2_factor = nullptr;
+    ExpertFormat w13_format = ExpertFormat::nvfp4;
+    ExpertFormat w2_format = ExpertFormat::nvfp4;
+    GateUpLayout gate_up = GateUpLayout::interleaved;
+    uint8_t exl3_w13_bits = 0;
+    uint8_t exl3_w2_bits = 0;
+    uint8_t exl3_codebook = 0;
+    uint8_t exl3_flags = 0;
+    const void* w13_svh = nullptr;
+    const void* w2_svh = nullptr;
+};
 
 static_assert(std::is_trivially_copyable_v<Dense>);
 static_assert(std::is_trivially_copyable_v<Expert>);

@@ -1,11 +1,13 @@
 #pragma once
 
+#include "qwen4_template.h"
 #include "text/chat.h"
 #include "text/tokenizer.h"
 #include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <span>
@@ -19,7 +21,38 @@ inline constexpr std::string_view k_test_split_regex =
     "|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     "|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
 
-inline std::string make_byte_tokenizer_json(std::span<const std::string_view> specials) {
+inline constexpr std::array<std::string_view, 14> k_inkling_specials = {
+    text::k_endoftext,
+    text::k_message_user,
+    text::k_message_model,
+    text::k_message_system,
+    text::k_message_tool,
+    text::k_content_text,
+    text::k_content_image,
+    text::k_image_placeholder,
+    text::k_end_sampling,
+    text::k_content_thinking,
+    text::k_end_message,
+    text::k_content_tool_error,
+    text::k_content_invoke_tool_json,
+    text::k_content_invoke_tool_text,
+};
+
+inline constexpr std::array<std::string_view, 10> k_qwen_specials = {
+    text::k_endoftext,
+    "<|im_start|>",
+    "<|im_end|>",
+    "<think>",
+    "</think>",
+    "<tool_call>",
+    "</tool_call>",
+    "<|vision_start|>",
+    "<|image_pad|>",
+    "<|vision_end|>",
+};
+
+inline text::ChatFormat make_chat_format(std::span<const std::string_view> specials,
+                                         std::string_view chat_template) {
     using Json = nlohmann::json;
     Json vocab = Json::object();
     std::int32_t next_cp = 256;
@@ -64,21 +97,23 @@ inline std::string make_byte_tokenizer_json(std::span<const std::string_view> sp
           {"vocab", vocab},
           {"merges", Json::array()}}},
     };
-    return root.dump();
-}
 
-inline text::ChatFormat make_chat_format(std::span<const std::string_view> specials,
-                                         std::string_view chat_template,
-                                         const text::ChatDialect& dialect) {
-    return text::ChatFormat::from_parts(text::Tokenizer::from_json(make_byte_tokenizer_json(specials)),
-                                        std::string(chat_template), dialect);
+    return text::ChatFormat::from_parts(text::Tokenizer::from_json(root.dump()),
+                                        std::string(chat_template));
 }
 
 inline text::ChatFormat make_chat_format(std::initializer_list<std::string_view> specials,
-                                         std::string_view chat_template,
-                                         const text::ChatDialect& dialect) {
+                                         std::string_view chat_template) {
     return make_chat_format(std::span<const std::string_view>(specials.begin(), specials.size()),
-                            chat_template, dialect);
+                            chat_template);
 }
 
+inline text::ChatFormat make_inkling_chat_format(std::string_view chat_template) {
+    return make_chat_format(k_inkling_specials, chat_template);
 }
+
+inline text::ChatFormat make_qwen_chat_format() {
+    return make_chat_format(k_qwen_specials, k_qwen4_chat_template);
+}
+
+}  // namespace seppia::test

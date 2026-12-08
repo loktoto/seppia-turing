@@ -60,7 +60,7 @@ struct TokenBoundary {
 
 class Tokenizer {
   public:
-    enum class SplitRule : uint8_t { gpt4_o200k, qwen2 };
+    enum class SplitRule : uint8_t { inkling2, qwen4 };
     static Tokenizer load(const std::filesystem::path& model_path);
     static Tokenizer from_json(std::string_view tokenizer_json);
     static Tokenizer from_gguf(const gguf::File& file);
@@ -78,7 +78,6 @@ class Tokenizer {
     std::optional<int32_t> bos_token_id() const noexcept { return bos_id_; }
     std::optional<int32_t> eos_token_id() const noexcept { return eos_id_; }
     std::string_view pre_tokenizer() const noexcept { return pre_tokenizer_; }
-    SplitRule split_rule() const noexcept { return split_rule_; }
 
     bool is_special(int32_t id) const noexcept {
         return id >= 0 && static_cast<std::size_t>(id) < special_.size() && special_[static_cast<std::size_t>(id)];
@@ -107,8 +106,8 @@ class Tokenizer {
     StringIdMap added_by_content_;
     std::optional<int32_t> bos_id_;
     std::optional<int32_t> eos_id_;
-    SplitRule split_rule_ = SplitRule::gpt4_o200k;
+    SplitRule split_rule_ = SplitRule::inkling2;
     std::string pre_tokenizer_;
 };
 
-}
+}  // namespace seppia::text

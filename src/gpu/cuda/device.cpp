@@ -1,8 +1,6 @@
 #include "seppia/gpu.h"
 
 #include "core/cuda/check.h"
-#include "core/host/os.h"
-#include "kernels/common/l2.h"
 
 #include <cuda_runtime.h>
 
@@ -18,9 +16,6 @@ int max_potential_cluster_size() noexcept;
 }  // namespace detail
 
 Facts read(int device_index) {
-    static const bool has_driver =
-        os::open_library({"nvcuda.dll", "libcuda.so.1", "libcuda.so"}) != nullptr;
-    if (!has_driver) throw std::runtime_error("gpu::read: NVIDIA CUDA driver not found");
     int count = 0;
     CUDA_CHECK(cudaGetDeviceCount(&count));
     if (count <= 0) throw std::runtime_error("gpu::read: no CUDA devices available");
@@ -79,10 +74,12 @@ Facts read(int device_index) {
     f.has_fp8 = (cc >= 89);
     f.has_pdl = (cc >= 90);
 
-    f.cuda_toolkit_version = kernels::l2::cuda_toolkit_version();
-    f.has_l2_hints_compiled = kernels::l2::hints_enabled();
-    f.has_l2_evict_first = (f.has_l2_hints_compiled && cc >= 80 &&
-                            f.cuda_runtime_version >= 13040 && f.cuda_driver_version >= 12040);
+#if CUDART_VERSION >= 13040
+    f.has_l2_evict_first =
+        (cc >= 80 && f.cuda_runtime_version >= 13040 && f.cuda_driver_version >= 12040);
+#else
+    f.has_l2_evict_first = false;
+#endif
 
     int cluster_attr = 0;
 #if CUDART_VERSION >= 11080

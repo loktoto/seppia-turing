@@ -42,21 +42,21 @@ struct VecTraits<128> {
     template <class StateT>
     __device__ __forceinline__ static Vec load_state(const StateT* p) {
         if constexpr (std::is_same_v<StateT, __half>) {
-            const uint2 u = l2::load_u32x2_cs(p);
+            const uint2 u = detail::load_u32x2_cs(p);
             const float2 p0 = unpack_f16x2(u.x);
             const float2 p1 = unpack_f16x2(u.y);
             return make_float4(p0.x, p0.y, p1.x, p1.y);
         } else {
-            return l2::load_f32x4_cs(p);
+            return detail::load_f32x4_cs(p);
         }
     }
 
     template <class StateT>
     __device__ __forceinline__ static void store_state(StateT* p, Vec v) {
         if constexpr (std::is_same_v<StateT, __half>) {
-            l2::store_u32x2_cs(p, make_uint2(pack_f16x2(v.x, v.y), pack_f16x2(v.z, v.w)));
+            detail::store_u32x2_cs(p, make_uint2(pack_f16x2(v.x, v.y), pack_f16x2(v.z, v.w)));
         } else {
-            l2::store_f32x4_cs(p, v);
+            detail::store_f32x4_cs(p, v);
         }
     }
 
@@ -86,18 +86,18 @@ struct VecTraits<64> {
     template <class StateT>
     __device__ __forceinline__ static Vec load_state(const StateT* p) {
         if constexpr (std::is_same_v<StateT, __half>) {
-            return unpack_f16x2(l2::load_u32_cs(p));
+            return unpack_f16x2(detail::load_u32_cs(p));
         } else {
-            return l2::load_f32x2_cs(p);
+            return detail::load_f32x2_cs(p);
         }
     }
 
     template <class StateT>
     __device__ __forceinline__ static void store_state(StateT* p, Vec v) {
         if constexpr (std::is_same_v<StateT, __half>) {
-            l2::store_u32_cs(p, pack_f16x2(v.x, v.y));
+            detail::store_u32_cs(p, pack_f16x2(v.x, v.y));
         } else {
-            l2::store_f32x2_cs(p, v);
+            detail::store_f32x2_cs(p, v);
         }
     }
 

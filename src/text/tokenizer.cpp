@@ -19,12 +19,12 @@ namespace {
 using Json = nlohmann::json;
 namespace uni = unicode;
 
-constexpr std::string_view k_o200k_split_pattern =
+constexpr std::string_view k_split_pattern =
     "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     "|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     "|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
 
-constexpr std::string_view k_qwen2_split_pattern =
+constexpr std::string_view k_qwen4_split_pattern =
     "(?i:'s|'t|'re|'ve|'m|'ll|'d)"
     "|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*"
     "|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
@@ -53,11 +53,11 @@ Tokenizer::SplitRule validate_pipeline(const Json& root, const Json& model) {
                 split.value("behavior", std::string{}) == "Isolated" && split.value("invert", Json(false)) == false,
             "pre_tokenizer.Split");
     const std::string regex = split["pattern"].value("Regex", std::string{});
-    Tokenizer::SplitRule rule = Tokenizer::SplitRule::gpt4_o200k;
-    if (regex == k_qwen2_split_pattern) {
-        rule = Tokenizer::SplitRule::qwen2;
+    Tokenizer::SplitRule rule = Tokenizer::SplitRule::inkling2;
+    if (regex == k_qwen4_split_pattern) {
+        rule = Tokenizer::SplitRule::qwen4;
     } else {
-        require(regex == k_o200k_split_pattern, "pre_tokenizer.Split");
+        require(regex == k_split_pattern, "pre_tokenizer.Split");
     }
     require(has_type(bytes, "ByteLevel") && bytes.value("add_prefix_space", Json(true)) == false &&
                 bytes.value("use_regex", Json(true)) == false,
@@ -216,7 +216,7 @@ std::size_t piece_end(const TextView& t, std::size_t pos, Tokenizer::SplitRule r
     static constexpr Element k_a5[] = {{c_space, 0, k_many}, {c_crlf, 1, k_many}};
     static constexpr Element k_a6[] = {{c_space, 1, k_many}};
     std::size_t end = pos;
-    if (rule == Tokenizer::SplitRule::qwen2) {
+    if (rule == Tokenizer::SplitRule::qwen4) {
         static constexpr Element k_q1[] = {{c_prefix, 0, 1}, {c_letter_mark, 1, k_many}};
         static constexpr Element k_q2[] = {{c_number, 1, 1}};
         static constexpr Element k_q3[] = {{c_blank, 0, 1}, {c_symbol_no_mark, 1, k_many}, {c_crlf, 0, k_many}};
@@ -328,7 +328,7 @@ void populate_byte_ids(std::array<std::int32_t, 256>& byte_ids, const StringIdMa
     }
 }
 
-}
+}  // namespace
 
 void BpeMergeTable::reset(std::size_t rule_count) {
     std::size_t capacity = 1;
@@ -464,8 +464,8 @@ Tokenizer Tokenizer::from_gguf(const gguf::File& file) {
     tok.eos_id_ = read_gguf_token_id(file, "tokenizer.ggml.eos_token_id", vocab_size);
     if (const auto pre = file.kv_string("tokenizer.ggml.pre")) {
         tok.pre_tokenizer_ = std::string(*pre);
-        if (pre->starts_with("qwen")) {
-            tok.split_rule_ = SplitRule::qwen2;
+        if (*pre == "qwen2" || *pre == "qwen35" || *pre == "qwen4") {
+            tok.split_rule_ = SplitRule::qwen4;
         }
     }
 
@@ -660,4 +660,4 @@ std::optional<int32_t> Tokenizer::token_id(std::string_view added_token) const {
     return it->second;
 }
 
-}
+}  // namespace seppia::text

@@ -2,45 +2,20 @@
 
 #include "core/cuda/check.h"
 #include "core/host/check.h"
-#include "kernels/common/attr_cache.h"
 
 #include <cuda_runtime.h>
 
+#include <atomic>
 #include <cstddef>
-#include <limits>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
 namespace seppia::kernels {
+
+inline constexpr int k_max_cuda_devices = 16;
+
 namespace detail {
-
-static_assert(k_carveout_default == static_cast<int>(cudaSharedmemCarveoutDefault));
-
-inline void apply_cuda_kernel_attr(int, const void* kernel, KernelAttrKind kind, int value) {
-    cudaFuncAttribute attr = cudaFuncAttributeMaxDynamicSharedMemorySize;
-    switch (kind) {
-        case KernelAttrKind::max_dynamic_smem:
-            attr = cudaFuncAttributeMaxDynamicSharedMemorySize;
-            break;
-        case KernelAttrKind::preferred_carveout:
-            attr = cudaFuncAttributePreferredSharedMemoryCarveout;
-            break;
-        case KernelAttrKind::non_portable_cluster:
-            attr = cudaFuncAttributeNonPortableClusterSizeAllowed;
-            break;
-    }
-    CUDA_CHECK(cudaFuncSetAttribute(kernel, attr, value));
-}
-
-inline void configure_kernel_attrs(const void* kernel, int smem_bytes, int carveout,
-                                   bool non_portable_cluster = false) {
-    if (kernel == nullptr) return;
-    int dev = 0;
-    CUDA_CHECK(cudaGetDevice(&dev));
-    static KernelAttrCache<> cache;
-    cache.configure(dev, kernel, smem_bytes, carveout, non_portable_cluster,
-                    apply_cuda_kernel_attr);
-}
 
 template <int k_cur, int k_max, class Fn>
 inline void dispatch_m_step(int m, const char* msg, Fn&& fn) {
@@ -66,38 +41,39 @@ inline void dispatch_m(int m, const char* msg, Fn&& fn) {
     detail::dispatch_m_step<k_min, k_max>(m, msg, std::forward<Fn>(fn));
 }
 
-inline void set_dynamic_smem_once(const void* kernel, std::size_t smem_bytes,
-                                  bool max_carveout = false) {
-    SEPPIA_CHECK(smem_bytes <= static_cast<std::size_t>((std::numeric_limits<int>::max)()),
-                 "set_dynamic_smem_once: smem_bytes exceeds int range");
-    detail::configure_kernel_attrs(
-        kernel, static_cast<int>(smem_bytes),
-        max_carveout ? static_cast<int>(cudaSharedmemCarveoutMaxShared) : detail::k_carveout_unset);
+template <auto k_kernel>
+inline void set_dynamic_smem_once(std::size_t smem_bytes, bool max_carveout = false) {
+    static std::atomic<int> configured[k_max_cuda_devices]{};
+    int dev = 0;
+    CUDA_CHECK(cudaGetDevice(&dev));
+    const int need = static_cast<int>(smem_bytes);
+    if (dev >= 0 && dev < k_max_cuda_devices &&
+        configured[dev].load(std::memory_order_acquire) >= need) {
+        return;
+    }
+    CUDA_CHECK(cudaFuncSetAttribute(k_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, need));
+    if (max_carveout) {
+        CUDA_CHECK(cudaFuncSetAttribute(k_kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                        cudaSharedmemCarveoutMaxShared));
+    }
+    if (dev >= 0 && dev < k_max_cuda_devices) {
+        int prev = configured[dev].load(std::memory_order_relaxed);
+        while (prev < need && !configured[dev].compare_exchange_weak(
+                                  prev, need, std::memory_order_release,
+                                  std::memory_order_relaxed)) {}
+    }
 }
 
-template <class Kernel>
-inline void set_dynamic_smem_once(Kernel* kernel, std::size_t smem_bytes,
-                                  bool max_carveout = false) {
-    set_dynamic_smem_once(reinterpret_cast<const void*>(kernel), smem_bytes, max_carveout);
-}
-
-inline void set_smem_carveout_once(const void* kernel,
-                                   int carveout = cudaSharedmemCarveoutMaxShared) {
-    detail::configure_kernel_attrs(kernel, -1, carveout);
-}
-
-template <class Kernel>
-inline void set_smem_carveout_once(Kernel* kernel, int carveout = cudaSharedmemCarveoutMaxShared) {
-    set_smem_carveout_once(reinterpret_cast<const void*>(kernel), carveout);
-}
-
-inline void set_non_portable_cluster_once(const void* kernel) {
-    detail::configure_kernel_attrs(kernel, -1, detail::k_carveout_unset, true);
-}
-
-template <class Kernel>
-inline void set_non_portable_cluster_once(Kernel* kernel) {
-    set_non_portable_cluster_once(reinterpret_cast<const void*>(kernel));
+template <auto k_kernel>
+inline void set_smem_carveout_once(int carveout = cudaSharedmemCarveoutMaxShared) {
+    static std::atomic<uint32_t> done_mask{0};
+    int dev = 0;
+    CUDA_CHECK(cudaGetDevice(&dev));
+    const uint32_t bit = (dev >= 0 && dev < k_max_cuda_devices) ? (1u << dev) : 0u;
+    if (bit != 0u && (done_mask.load(std::memory_order_acquire) & bit) != 0u) return;
+    CUDA_CHECK(
+        cudaFuncSetAttribute(k_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, carveout));
+    if (bit != 0u) done_mask.fetch_or(bit, std::memory_order_release);
 }
 
 }  // namespace seppia::kernels

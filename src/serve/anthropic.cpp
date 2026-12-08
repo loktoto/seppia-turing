@@ -1,6 +1,5 @@
 #include "serve/protocol.h"
 
-#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -215,8 +214,7 @@ class AnthropicSseWriter final : public SseWriter {
     }
 
     void finish(const std::optional<std::string>& finish_reason,
-                const std::optional<std::string>& stop_sequence, int output_tokens,
-                int cached_tokens, int) override {
+                const std::optional<std::string>& stop_sequence, int output_tokens, int) override {
         if (!emitted_any_block_) {
             ++block_index_;
             block_ = Block::text;
@@ -235,10 +233,7 @@ class AnthropicSseWriter final : public SseWriter {
                   {{"stop_reason",
                     anthropic_stop_reason(finish_reason, stop_sequence.has_value())},
                    {"stop_sequence", stop_sequence ? Json(*stop_sequence) : Json(nullptr)}}},
-                 {"usage",
-                  {{"output_tokens", output_tokens},
-                   {"cache_read_input_tokens",
-                    std::clamp(cached_tokens, 0, std::max(0, input_tokens_))}}}}));
+                 {"usage", {{"output_tokens", output_tokens}}}}));
         sink_.write(sse_event_frame("message_stop", Json{{"type", "message_stop"}}));
     }
 
@@ -334,86 +329,29 @@ Json anthropic_to_chat_body(const Json& body, bool require_max_tokens) {
         if (tc->is_string()) {
             out["tool_choice"] = *tc;
         } else if (tc->is_object()) {
-            if (const auto dp = tc->find("disable_parallel_tool_use");
-                dp != tc->end() && !dp->is_null()) {
-                if (!dp->is_boolean()) {
-                    throw BadRequest("'tool_choice.disable_parallel_tool_use' must be a boolean",
-                                     "tool_choice");
-                }
-                if (dp->get<bool>()) out["parallel_tool_calls"] = false;
-            }
             const std::string* type = str_at(*tc, "type");
             if (type && *type == "auto") out["tool_choice"] = "auto";
             else if (type && *type == "any") out["tool_choice"] = "required";
             else if (type && *type == "none") out["tool_choice"] = "none";
             else if (type && *type == "tool") {
-                const std::string* name = str_at(*tc, "name");
-                if (!name || name->empty()) {
-                    throw BadRequest("'tool_choice.name' is required when type is 'tool'",
-                                     "tool_choice");
+                if (const std::string* name = str_at(*tc, "name")) {
+                    out["tool_choice"] = make_named_tool_choice(*name);
                 }
-                out["tool_choice"] = make_named_tool_choice(*name);
-            } else {
-                throw BadRequest("unsupported 'tool_choice.type'", "tool_choice");
             }
-        } else {
-            throw BadRequest("'tool_choice' must be an object or string", "tool_choice");
         }
     }
 
-    if (const auto th = body.find("thinking"); th != body.end() && !th->is_null()) {
-        if (!th->is_object()) throw BadRequest("'thinking' must be an object", "thinking");
-        const std::string* type = str_at(*th, "type");
-        if (!type) throw BadRequest("'thinking.type' must be a string", "thinking");
-        if (*type == "disabled") {
-            out["enable_thinking"] = false;
-        } else if (*type == "enabled" || *type == "adaptive") {
-            out["enable_thinking"] = true;
-            if (const auto bt = th->find("budget_tokens"); bt != th->end() && !bt->is_null()) {
-                out["thinking_budget_tokens"] = *bt;
-            }
-        } else {
-            throw BadRequest("unsupported 'thinking.type': " + *type, "thinking");
-        }
-    }
-
-    if (const auto oc = body.find("output_config"); oc != body.end() && !oc->is_null()) {
-        if (!oc->is_object()) {
-            throw BadRequest("'output_config' must be an object", "output_config");
-        }
-        if (const auto fmt = oc->find("format"); fmt != oc->end() && !fmt->is_null()) {
-            if (!fmt->is_object()) {
-                throw BadRequest("'output_config.format' must be an object", "output_config");
-            }
-            const std::string* type = str_at(*fmt, "type");
-            if (!type) {
-                throw BadRequest("'output_config.format.type' must be a string", "output_config");
-            }
-            if (*type == "json_schema") {
-                const auto schema_it = fmt->find("schema");
-                if (schema_it == fmt->end() || !schema_it->is_object()) {
-                    throw BadRequest("'output_config.format.schema' must be an object",
-                                     "output_config");
-                }
-                out["response_format"] = Json{
-                    {"type", "json_schema"},
-                    {"json_schema", {{"name", "output"}, {"schema", *schema_it}}},
-                };
-            } else if (*type == "json_object") {
-                out["response_format"] = Json{{"type", "json_object"}};
-            } else if (*type != "text") {
-                throw BadRequest("unsupported 'output_config.format.type': " + *type,
-                                 "output_config");
-            }
+    if (const auto th = body.find("thinking"); th != body.end() && th->is_object()) {
+        if (const std::string* type = str_at(*th, "type")) {
+            if (*type == "disabled") out["enable_thinking"] = false;
+            else if (*type == "enabled" || *type == "adaptive") out["enable_thinking"] = true;
         }
     }
 
     if (const auto stop = body.find("stop_sequences"); stop != body.end() && !stop->is_null()) {
         out["stop"] = *stop;
     }
-    for (const char* k :
-         {"temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
-          "repeat_penalty", "repetition_penalty", "repeat_last_n", "seed", "stream"}) {
+    for (const char* k : {"temperature", "top_p", "top_k", "stream"}) {
         if (const auto it = body.find(k); it != body.end() && !it->is_null()) out[k] = *it;
     }
     return out;
@@ -430,7 +368,7 @@ std::string anthropic_stop_reason(const std::optional<std::string>& finish_reaso
 
 Json anthropic_message_json(std::string_view id, std::string_view model_id,
                             const text::Completion& result, int input_tokens,
-                            int output_tokens, int cached_tokens) {
+                            int output_tokens) {
     Json content = Json::array();
     if (!result.reasoning_content.empty()) {
         content.push_back(Json{
@@ -464,11 +402,7 @@ Json anthropic_message_json(std::string_view id, std::string_view model_id,
                  anthropic_stop_reason(result.finish_reason, result.stop_sequence.has_value())},
                 {"stop_sequence",
                  result.stop_sequence ? Json(*result.stop_sequence) : Json(nullptr)},
-                {"usage",
-                 {{"input_tokens", input_tokens},
-                  {"output_tokens", output_tokens},
-                  {"cache_read_input_tokens",
-                   std::clamp(cached_tokens, 0, std::max(0, input_tokens))}}}};
+                {"usage", {{"input_tokens", input_tokens}, {"output_tokens", output_tokens}}}};
 }
 
 Json anthropic_error_body(int status, std::string_view message) {

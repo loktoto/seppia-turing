@@ -1,7 +1,6 @@
 #include "text/chat.h"
 #include "text/grammar.h"
-#include "inkling2_chat_fixture.h"
-#include "qwen4_chat_fixture.h"
+#include "test_chat_format.h"
 #include "test_support.h"
 
 #include <cstdint>
@@ -12,7 +11,6 @@
 namespace {
 
 using namespace seppia::text;
-using namespace seppia::models::inkling2;
 
 bool bit_allowed(const std::vector<uint32_t>& words, int32_t id) {
     return (words[static_cast<std::size_t>(id >> 5)] & (uint32_t{1} << (id & 31))) != 0u;
@@ -27,7 +25,7 @@ bool accept_sequence(seppia::TokenConstraint& c, const Tokenizer& tok, std::stri
 }
 
 void test_json_object_and_leading_whitespace() {
-    const ChatFormat fmt = seppia::test::make_qwen4_chat_format();
+    const ChatFormat fmt = seppia::test::make_qwen_chat_format();
     GrammarEngine engine(fmt);
     const auto prefill = fmt.no_thinking_prefill();
 
@@ -56,7 +54,7 @@ void test_json_object_and_leading_whitespace() {
 }
 
 void test_issue37_schema_and_special_exclusion() {
-    const ChatFormat fmt = seppia::test::make_qwen4_chat_format();
+    const ChatFormat fmt = seppia::test::make_qwen_chat_format();
     GrammarEngine engine(fmt);
     const auto prefill = fmt.no_thinking_prefill();
 
@@ -119,7 +117,7 @@ void test_issue37_schema_and_special_exclusion() {
 }
 
 void test_think_trigger_and_rollback() {
-    const ChatFormat fmt = seppia::test::make_qwen4_chat_format();
+    const ChatFormat fmt = seppia::test::make_qwen_chat_format();
     GrammarEngine engine(fmt);
     const int32_t think_start = *fmt.tokenizer().token_id("<think>");
     const int32_t think_end = *fmt.tokenizer().token_id("</think>");
@@ -151,7 +149,7 @@ void test_think_trigger_and_rollback() {
 }
 
 void test_inkling_trigger_and_soft_stop() {
-    const ChatFormat fmt = seppia::test::make_inkling2_chat_format("{{ messages[0].content }}");
+    const ChatFormat fmt = seppia::test::make_inkling_chat_format("{{ messages[0].content }}");
     GrammarEngine engine(fmt);
 
     ResponseFormat rf{};
@@ -186,7 +184,7 @@ void test_inkling_trigger_and_soft_stop() {
 }
 
 void test_invalid_schema_throws() {
-    const ChatFormat fmt = seppia::test::make_qwen4_chat_format();
+    const ChatFormat fmt = seppia::test::make_qwen_chat_format();
     GrammarEngine engine(fmt);
     ResponseFormat rf{};
     rf.kind = ResponseFormatKind::json_schema;

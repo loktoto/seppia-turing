@@ -150,8 +150,9 @@ Inkling2Runtime::Inkling2Runtime(const RuntimeConfig& cfg, edit::Plan edit_plan)
     const gpu::Paths& paths = cfg_.profile.precision.paths;
     auto& ps = perf::state();
     ps.decode_graph.hit(cfg_.use_cuda_graphs, "disabled by config", false);
-    const bool l2_on = paths.l2_hints == gpu::L2HintMode::evict_first;
-    ps.l2_hints.hit(l2_on, l2_on ? std::string{} : gpu::l2_hints_off_reason(cfg_.facts), false);
+    ps.l2_hints.hit(paths.l2_hints == gpu::L2HintMode::evict_first,
+                    cfg_.facts.has_l2_evict_first ? "disabled by profile" : "requires sm_89+",
+                    false);
     ps.prefill_gemm_pin.hit(paths.prefill_gemm == gpu::PrefillGemmPath::pinned_algo,
                             "heuristic cuBLASLt", false);
     ps.sliding_l2_split.hit(false, "whole chunk", false);

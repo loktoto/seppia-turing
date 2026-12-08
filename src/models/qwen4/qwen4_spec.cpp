@@ -21,11 +21,8 @@ BitmaskBuf bitmask_buf(const State& st) noexcept {
 
 int32_t sample_token_host(State& st, int vocab_size, Stream stream, const nn::Sampler& sampler,
                           kernels::head::SamplerRng& rng, const kernels::head::Workspace& hws,
-                          const float* logits_dev, const LogitModifier& modifier,
-                          TokenConstraint* constraint) {
-    const float* modified =
-        modifier.apply(logits_dev, st.dev_logits, nullptr, 1, vocab_size, stream);
-    const float* masked = apply_single_bitmask(bitmask_buf(st), modified, st.dev_logits,
+                          const float* logits_dev, TokenConstraint* constraint) {
+    const float* masked = apply_single_bitmask(bitmask_buf(st), logits_dev, st.dev_logits,
                                                vocab_size, vocab_size, constraint, stream);
     nn::Ctx c = nn::Ctx::over(st.decode_scratch.data(), st.decode_scratch.capacity_bytes(), stream);
     if (sampler.params.temperature <= 0.0f) {
@@ -89,84 +86,6 @@ const float* Qwen4Runtime::decode_logits(int32_t token, int position) {
     return logits;
 }
 
-Qwen4Runtime::WideVerifyOut Qwen4Runtime::verify_wide_round(
-    std::span<const int32_t> batch_tokens, int round_pos, bool need_dflash_taps,
-    const nn::Sampler& sampler, const kernels::head::Workspace& hws, const LogitModifier& modifier,
-    TokenConstraint* constraint, draft::Drafter& drafter) {
-    const int m = static_cast<int>(batch_tokens.size());
-    const int k_draft = m - 1;
-    copy_wide_checkpoint(true);
-    const WidePassOut wp = run_wide_layers(batch_tokens, round_pos, 0, need_dflash_taps, true);
-
-    WideVerifyOut out{0, 0, wp.taps_ptr};
-    const nn::LmHead lm_head = make_lm_head();
-    const int c_mark = constraint != nullptr ? constraint->checkpoint() : 0;
-    bool mismatch = false;
-    for (int off = 0; off < m && !mismatch; off += k_max_decode_m) {
-        const int slice_m = std::min(k_max_decode_m, m - off);
-        nn::Ctx lm_ctx = nn::Ctx::over(state_->decode_scratch.data(),
-                                       state_->decode_scratch.capacity_bytes(), stream_.get());
-        const nn::Tensor<const __nv_bfloat16> h_slice{
-            wp.final_h.data + static_cast<std::size_t>(off) * model_.hidden, slice_m,
-            model_.hidden};
-        lm_head.forward(lm_ctx, h_slice, {state_->dev_logits, slice_m, model_.vocab_size});
-        const float* slice_logits = modifier.apply(state_->dev_logits, state_->dev_logits, nullptr,
-                                                   slice_m, model_.vocab_size, stream_.get());
-        if (constraint != nullptr) {
-            const std::span<const int32_t> slice_draft =
-                slice_m > 1 ? batch_tokens.subspan(static_cast<std::size_t>(off + 1),
-                                                   static_cast<std::size_t>(slice_m - 1))
-                            : std::span<const int32_t>{};
-            apply_batch_bitmask(bitmask_buf(*state_), state_->dev_logits, model_.vocab_size,
-                                model_.vocab_size, slice_draft, constraint, stream_.get());
-            slice_logits = state_->dev_logits;
-        }
-        sampler.argmax(lm_ctx, {slice_logits, slice_m, model_.vocab_size}, state_->dev_argmax,
-                       model_.vocab_size, hws);
-        CUDA_CHECK(cudaMemcpyAsync(state_->host_draft_tokens_pinned, state_->dev_argmax,
-                                   static_cast<std::size_t>(slice_m) * sizeof(int32_t),
-                                   cudaMemcpyDeviceToHost, stream_.get()));
-        cuda::sync_download(stream_.get());
-
-        for (int j = 0; j < slice_m; ++j) {
-            const int r = off + j;
-            const int32_t target_tok = state_->host_draft_tokens_pinned[j];
-            if (r < k_draft) {
-                if (target_tok == batch_tokens[static_cast<std::size_t>(r + 1)]) {
-                    out.accepted = r + 1;
-                } else {
-                    out.next_tok = target_tok;
-                    mismatch = true;
-                    break;
-                }
-            } else {
-                out.next_tok = target_tok;
-            }
-        }
-        if (!mismatch && constraint != nullptr && off + slice_m < m) {
-            for (int j = 0; j < slice_m; ++j) {
-                constraint->accept(batch_tokens[static_cast<std::size_t>(off + j + 1)]);
-            }
-        }
-    }
-    if (constraint != nullptr) constraint->rollback_to(c_mark);
-    drafter.on_wide_round(k_draft, out.accepted);
-    return out;
-}
-
-const uint16_t* Qwen4Runtime::replay_wide_accepted(std::span<const int32_t> tokens, int round_pos,
-                                                   bool need_dflash_taps,
-                                                   const uint16_t* decode_taps_dev) {
-    copy_wide_checkpoint(false);
-    const int n = static_cast<int>(tokens.size());
-    if (n <= k_max_decode_m) {
-        set_inputs(tokens, round_pos);
-        (void)run_decode_impl(n, true, false);
-        return decode_taps_dev;
-    }
-    return run_wide_layers(tokens, round_pos, 1, need_dflash_taps, false).taps_ptr;
-}
-
 void Qwen4Runtime::rollback_recurrent_to(int accepted_idx) {
     SEPPIA_CHECK(accepted_idx >= 0 && accepted_idx < k_max_decode_m - 1,
                  "qwen4: invalid rollback snapshot index");
@@ -178,8 +97,7 @@ void Qwen4Runtime::rollback_recurrent_to(int accepted_idx) {
 SpecStats Qwen4Runtime::run_plain_decode(
     const float* first_logits_dev, int start_pos, int max_new_tokens, const Sampling& sampling,
     std::span<const int32_t> stop_ids,
-    const std::function<bool(std::span<const int32_t>)>& on_tokens, CancelToken cancel,
-    std::span<const int32_t> prompt_ids) {
+    const std::function<bool(std::span<const int32_t>)>& on_tokens, CancelToken cancel) {
     SpecStats stats{};
     if (max_new_tokens <= 0) {
         stats.finish = FinishReason::length;
@@ -189,9 +107,7 @@ SpecStats Qwen4Runtime::run_plain_decode(
     const kernels::head::Workspace hws{state_->head_scratch, state_->head_scratch_bytes,
                                        state_->head_counters, state_->head_counter_bytes};
     nn::Sampler sampler{to_sampling_params(sampling)};
-    kernels::head::SamplerRng rng{resolve_seed(sampling.seed), 0ULL};
-    LogitModifier modifier;
-    modifier.begin(state_->penalty_buf, sampling, prompt_ids, stream_.get());
+    kernels::head::SamplerRng rng{sampling.seed.value_or(1337ULL), 0ULL};
 
     TokenConstraint* constraint = sampling.constraint.get();
     auto select_token = [&](const float* logits_dev, int gen_idx) -> int32_t {
@@ -199,7 +115,7 @@ SpecStats Qwen4Runtime::run_plain_decode(
             return sampling.forced[static_cast<std::size_t>(gen_idx)];
         }
         return sample_token_host(*state_, model_.vocab_size, stream_.get(), sampler, rng, hws,
-                                 logits_dev, modifier, constraint);
+                                 logits_dev, constraint);
     };
 
     const float* logits = first_logits_dev;
@@ -213,7 +129,6 @@ SpecStats Qwen4Runtime::run_plain_decode(
         }
         const int32_t tok = select_token(logits, step);
         if (constraint != nullptr) constraint->accept(tok);
-        modifier.commit(std::span<const int32_t>(&tok, 1), stream_.get());
         ++stats.generated_tokens;
         ++stats.rounds;
 
@@ -246,11 +161,10 @@ SpecStats Qwen4Runtime::run_plain_decode(
 SpecStats Qwen4Runtime::run_spec_decode(
     const float* first_logits_dev, int start_pos, int max_new_tokens, const Sampling& sampling,
     std::span<const int32_t> stop_ids, draft::Drafter& drafter,
-    const std::function<bool(std::span<const int32_t>)>& on_tokens, CancelToken cancel,
-    std::span<const int32_t> prompt_ids) {
+    const std::function<bool(std::span<const int32_t>)>& on_tokens, CancelToken cancel) {
     if (!sampling.forced.empty() || state_->gdn_conv_snap.empty()) {
         return run_plain_decode(first_logits_dev, start_pos, max_new_tokens, sampling, stop_ids,
-                                on_tokens, cancel, prompt_ids);
+                                on_tokens, cancel);
     }
 
     SpecStats stats{};
@@ -262,18 +176,15 @@ SpecStats Qwen4Runtime::run_spec_decode(
     const kernels::head::Workspace hws{state_->head_scratch, state_->head_scratch_bytes,
                                        state_->head_counters, state_->head_counter_bytes};
     nn::Sampler sampler{to_sampling_params(sampling)};
-    kernels::head::SamplerRng rng{resolve_seed(sampling.seed), 0ULL};
-    LogitModifier modifier;
-    modifier.begin(state_->penalty_buf, sampling, prompt_ids, stream_.get());
+    kernels::head::SamplerRng rng{sampling.seed.value_or(1337ULL), 0ULL};
     const kernels::head::VerifyScratch vsc{state_->verify_probs, state_->verify_resid, nullptr,
                                            nullptr};
 
     TokenConstraint* constraint = sampling.constraint.get();
     int32_t anchor =
         sample_token_host(*state_, model_.vocab_size, stream_.get(), sampler, rng, hws,
-                          first_logits_dev, modifier, constraint);
+                          first_logits_dev, constraint);
     if (constraint != nullptr) constraint->accept(anchor);
-    modifier.commit(std::span<const int32_t>(&anchor, 1), stream_.get());
     ++stats.generated_tokens;
     if (on_tokens) {
         const std::array<int32_t, 1> emitted{anchor};
@@ -303,17 +214,11 @@ SpecStats Qwen4Runtime::run_spec_decode(
         wants_raw_hc_ ? reinterpret_cast<const uint16_t*>(state_->dev_hc_mid)
                       : (drafter.has_taps() ? state_->dev_taps : nullptr);
 
-    const int wide_chunk_cap = prefill_chunk_cap();
-    const bool can_wide_verify = (sampler.params.temperature <= 0.0f) && !modifier.has_penalties() &&
-                                 (wide_ckpt_bytes() <= state_->snap_scratch_bytes) &&
-                                 (wide_chunk_cap > k_max_decode_m);
-    const bool need_dflash_taps = drafter.has_taps() && num_taps_ > 0;
-
     drafter.set_sampling(sampler.params.top_k, sampler.params.top_p);
     draft::Proposal prop = drafter.propose(anchor, pos, sampler.params.temperature,
                                            next_draft_seed(), stream_.get());
-    std::array<int32_t, draft::k_suffix_wide_max_tokens + 1> batch_tokens{};
-    std::array<int32_t, draft::k_suffix_wide_max_tokens + 1> committed{};
+    std::array<int32_t, k_max_decode_m> batch_tokens{};
+    std::array<int32_t, k_max_decode_m> committed{};
 
     while (stats.generated_tokens < max_new_tokens) {
         if (cancel.is_requested()) {
@@ -327,122 +232,81 @@ SpecStats Qwen4Runtime::run_spec_decode(
 
         const int rem_ctx = state_->max_ctx - pos;
         const int rem_gen = max_new_tokens - stats.generated_tokens;
-        const int round_pos = pos;
-
-        int wide_k = 0;
-        if (can_wide_verify) {
-            const int wide_cap = std::min({draft::k_suffix_wide_max_tokens, wide_chunk_cap - 1,
-                                           rem_ctx - 1, rem_gen - 1});
-            if (wide_cap >= k_max_decode_m) {
-                wide_k = drafter.wide_draft_tokens(
-                    std::span<int32_t>(batch_tokens.data() + 1, static_cast<std::size_t>(wide_cap)),
-                    sampler.params.temperature);
-                if (constraint != nullptr && wide_k > 0) {
-                    wide_k = clip_constrained_draft(
-                        constraint, std::span<const int32_t>(batch_tokens.data() + 1,
-                                                             static_cast<std::size_t>(wide_k)));
-                }
-            }
-        }
-
-        const bool is_wide = wide_k >= k_max_decode_m;
-        int k_draft = 0;
-        int accepted = 0;
-        int32_t next_tok = 0;
-        const uint16_t* round_taps_ptr = taps_dev;
-
-        if (is_wide) {
-            k_draft = wide_k;
-            batch_tokens[0] = anchor;
-            const WideVerifyOut wv = verify_wide_round(
-                std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(k_draft + 1)),
-                round_pos, need_dflash_taps, sampler, hws, modifier, constraint, drafter);
-            accepted = wv.accepted;
-            next_tok = wv.next_tok;
-            round_taps_ptr = wv.taps_ptr;
-        } else {
-            const int max_k =
-                std::min({prop.max_tokens, k_max_decode_m - 1, rem_ctx - 1, rem_gen - 1});
-            k_draft = download_draft_tokens(prop, max_k, state_->host_draft_count_pinned,
+        const int max_k = std::min({prop.max_tokens, k_max_decode_m - 1, rem_ctx - 1, rem_gen - 1});
+        int k_draft = download_draft_tokens(prop, max_k, state_->host_draft_count_pinned,
                                             state_->host_draft_tokens_pinned, stream_.get());
 
-            if (constraint != nullptr && k_draft > 0) {
-                k_draft = clip_constrained_draft(
-                    constraint, std::span<const int32_t>(state_->host_draft_tokens_pinned,
-                                                         static_cast<std::size_t>(k_draft)));
-            }
-
-            if (k_draft == 0) {
-                const float* logits = decode_logits(anchor, round_pos);
-                pos = round_pos + 1;
-                const int32_t single_tok =
-                    sample_token_host(*state_, model_.vocab_size, stream_.get(), sampler, rng, hws,
-                                      logits, modifier, constraint);
-                if (constraint != nullptr) constraint->accept(single_tok);
-                modifier.commit(std::span<const int32_t>(&single_tok, 1), stream_.get());
-                ++stats.generated_tokens;
-                ++stats.rounds;
-                bool hit_cancel = false;
-                if (on_tokens) {
-                    const std::array<int32_t, 1> emitted{single_tok};
-                    if (!on_tokens(emitted)) hit_cancel = true;
-                }
-                const bool hit_stop = is_stop_token(single_tok, stop_ids);
-                const bool hit_len = stats.generated_tokens >= max_new_tokens;
-                const bool hit_ctx = pos >= state_->max_ctx;
-                if (hit_cancel || hit_stop || hit_len || hit_ctx || cancel.is_requested()) {
-                    drafter.finish_round({}, nullptr, taps_dev, round_pos + 1, stream_.get());
-                    stats.finish =
-                        finish_reason_of(hit_cancel || cancel.is_requested(), hit_stop, hit_len);
-                    break;
-                }
-                const std::array<int32_t, 1> verified{single_tok};
-                anchor = single_tok;
-                prop = drafter.advance(verified, nullptr, taps_dev, round_pos + 1,
-                                       sampler.params.temperature, next_draft_seed(),
-                                       stream_.get());
-                continue;
-            }
-
-            const int m = k_draft + 1;
-            batch_tokens[0] = anchor;
-            for (int i = 0; i < k_draft; ++i) {
-                batch_tokens[static_cast<std::size_t>(i + 1)] =
-                    state_->host_draft_tokens_pinned[i];
-            }
-
-            set_inputs(std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(m)),
-                       round_pos);
-            const float* logits = run_decode_impl(m, true, true);
-            logits = modifier.apply(logits, state_->dev_logits, state_->dev_tokens + 1, m,
-                                    model_.vocab_size, stream_.get());
-            if (constraint != nullptr) {
-                apply_batch_bitmask(bitmask_buf(*state_), state_->dev_logits, model_.vocab_size,
-                                    model_.vocab_size,
-                                    std::span<const int32_t>(state_->host_draft_tokens_pinned,
-                                                             static_cast<std::size_t>(k_draft)),
-                                    constraint, stream_.get());
-            }
-
-            draft::Proposal clipped = prop;
-            clipped.max_tokens = k_draft;
-            clipped.host_count = k_draft;
-            clipped.count_dev = nullptr;
-            nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
-                                      state_->decode_scratch.capacity_bytes(), stream_.get());
-            sampler.verify(c, {logits, m, model_.vocab_size}, clipped, rng, state_->dev_accept,
-                           model_.vocab_size, vsc, hws);
-            CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
-                                       sizeof(kernels::head::AcceptResult), cudaMemcpyDeviceToHost,
-                                       stream_.get()));
-            cuda::sync_download(stream_.get());
-
-            accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_draft);
-            next_tok = state_->host_accept_pinned->next;
+        if (constraint != nullptr && k_draft > 0) {
+            k_draft = clip_constrained_draft(
+                constraint, std::span<const int32_t>(state_->host_draft_tokens_pinned,
+                                                     static_cast<std::size_t>(k_draft)));
         }
 
+        const int round_pos = pos;
+
+        if (k_draft == 0) {
+            const float* logits = decode_logits(anchor, round_pos);
+            pos = round_pos + 1;
+            const int32_t next_tok = sample_token_host(*state_, model_.vocab_size, stream_.get(),
+                                                       sampler, rng, hws, logits, constraint);
+            if (constraint != nullptr) constraint->accept(next_tok);
+            ++stats.generated_tokens;
+            ++stats.rounds;
+            bool hit_cancel = false;
+            if (on_tokens) {
+                const std::array<int32_t, 1> emitted{next_tok};
+                if (!on_tokens(emitted)) hit_cancel = true;
+            }
+            const bool hit_stop = is_stop_token(next_tok, stop_ids);
+            const bool hit_len = stats.generated_tokens >= max_new_tokens;
+            const bool hit_ctx = pos >= state_->max_ctx;
+            if (hit_cancel || hit_stop || hit_len || hit_ctx || cancel.is_requested()) {
+                drafter.finish_round({}, nullptr, taps_dev, round_pos + 1, stream_.get());
+                stats.finish = finish_reason_of(hit_cancel || cancel.is_requested(), hit_stop, hit_len);
+                break;
+            }
+            const std::array<int32_t, 1> verified{next_tok};
+            anchor = next_tok;
+            prop = drafter.advance(verified, nullptr, taps_dev, round_pos + 1,
+                                   sampler.params.temperature, next_draft_seed(), stream_.get());
+            continue;
+        }
+
+        const int m = k_draft + 1;
+        batch_tokens[0] = anchor;
+        for (int i = 0; i < k_draft; ++i) {
+            batch_tokens[static_cast<std::size_t>(i + 1)] = state_->host_draft_tokens_pinned[i];
+        }
+
+        set_inputs(std::span<const int32_t>(batch_tokens.data(), static_cast<std::size_t>(m)),
+                   round_pos);
+        const float* logits = run_decode_impl(m, true, true);
+        if (constraint != nullptr) {
+            apply_batch_bitmask(bitmask_buf(*state_), state_->dev_logits, model_.vocab_size,
+                                model_.vocab_size,
+                                std::span<const int32_t>(state_->host_draft_tokens_pinned,
+                                                         static_cast<std::size_t>(k_draft)),
+                                constraint, stream_.get());
+        }
+
+        draft::Proposal clipped = prop;
+        clipped.max_tokens = k_draft;
+        clipped.host_count = k_draft;
+        clipped.count_dev = nullptr;
+        nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(),
+                                  state_->decode_scratch.capacity_bytes(), stream_.get());
+        sampler.verify(c, {logits, m, model_.vocab_size}, clipped, rng, state_->dev_accept,
+                       model_.vocab_size, vsc, hws);
+        CUDA_CHECK(cudaMemcpyAsync(state_->host_accept_pinned, state_->dev_accept,
+                                   sizeof(kernels::head::AcceptResult), cudaMemcpyDeviceToHost,
+                                   stream_.get()));
+        cuda::sync_download(stream_.get());
+
+        const int accepted = std::clamp(state_->host_accept_pinned->accepted, 0, k_draft);
+        const int32_t next_tok = state_->host_accept_pinned->next;
+
         for (int i = 0; i < accepted; ++i) {
-            committed[static_cast<std::size_t>(i)] = batch_tokens[static_cast<std::size_t>(i + 1)];
+            committed[static_cast<std::size_t>(i)] = state_->host_draft_tokens_pinned[i];
         }
         committed[static_cast<std::size_t>(accepted)] = next_tok;
 
@@ -472,14 +336,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
         const int keep_acc = terminal ? std::max(0, emit_n - 1) : accepted;
 
         if (keep_acc < k_draft) {
-            if (is_wide) {
-                round_taps_ptr = replay_wide_accepted(
-                    std::span<const int32_t>(batch_tokens.data(),
-                                             static_cast<std::size_t>(keep_acc + 1)),
-                    round_pos, need_dflash_taps, taps_dev);
-            } else {
-                rollback_recurrent_to(keep_acc);
-            }
+            rollback_recurrent_to(keep_acc);
         }
         for (int i = 0; i <= keep_acc; ++i) {
             state_->token_history.push_back(batch_tokens[static_cast<std::size_t>(i)]);
@@ -490,7 +347,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
         if (terminal) {
             drafter.finish_round(
                 std::span<const int32_t>(committed.data(), static_cast<std::size_t>(keep_acc)),
-                nullptr, round_taps_ptr, round_pos + 1, stream_.get());
+                nullptr, taps_dev, round_pos + 1, stream_.get());
             stats.finish = finish_reason_of(hit_cancel, hit_stop, hit_len);
             break;
         }
@@ -500,13 +357,10 @@ SpecStats Qwen4Runtime::run_spec_decode(
                 constraint->accept(committed[static_cast<std::size_t>(i)]);
             }
         }
-        modifier.commit(
-            std::span<const int32_t>(committed.data(), static_cast<std::size_t>(round_len)),
-            stream_.get());
         anchor = next_tok;
         prop = drafter.advance(
             std::span<const int32_t>(committed.data(), static_cast<std::size_t>(round_len)),
-            nullptr, round_taps_ptr, round_pos + 1, sampler.params.temperature, next_draft_seed(),
+            nullptr, taps_dev, round_pos + 1, sampler.params.temperature, next_draft_seed(),
             stream_.get());
     }
 

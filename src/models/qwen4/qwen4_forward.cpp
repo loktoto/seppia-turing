@@ -85,19 +85,6 @@ bool can_prefill_int8_sm86(const weights::Dense& w, int m) noexcept {
     return m >= 256 && w.rows >= 512 && w.cols >= 2048 && can_prefill_quant_dense(w, m);
 }
 
-static_assert(draft::k_suffix_wide_max_tokens + 1 < kv::k_seal_distance_tokens);
-
-std::array<std::pair<void*, std::size_t>, 4> wide_ckpt_regions(const State& st) noexcept {
-    return {{
-        {st.gdn_arena.data(), st.gdn_arena.capacity_bytes()},
-        {st.has_ple ? st.ple_state_arena.data() : nullptr,
-         st.has_ple ? st.ple_state_arena.capacity_bytes() : 0},
-        {st.qsa_tail_arena.data(), st.qsa_tail_arena.capacity_bytes()},
-        {kv::is_sealed(st.kv_fmt) ? st.kv_fixed_arena.data() : nullptr,
-         kv::is_sealed(st.kv_fmt) ? st.kv_fixed_arena.capacity_bytes() : 0},
-    }};
-}
-
 }  // namespace
 
 nn::Linear Qwen4Runtime::make_linear(const weights::Dense& w) const noexcept {
@@ -387,9 +374,10 @@ bool Qwen4Runtime::next_layer_wants_hc_q8(int layer_idx, int end_layer, bool fus
 
 void State::PlePretouchWorker::submit(const PleHostTable* tbl, std::span<const int32_t> ids) {
     if (tbl == nullptr || ids.empty()) return;
+    std::exception_ptr pending_err;
     {
         std::lock_guard<std::mutex> lock(mu);
-        if (err) std::rethrow_exception(std::exchange(err, nullptr));
+        if (err) pending_err = std::exchange(err, nullptr);
         if (stop) return;
         if (!thread.joinable()) {
             thread = std::thread([this] {
@@ -425,6 +413,7 @@ void State::PlePretouchWorker::submit(const PleHostTable* tbl, std::span<const i
         rows.assign(ids.begin(), ids.end());
         ++pending_seq;
     }
+    if (pending_err) std::rethrow_exception(pending_err);
     cv.notify_one();
 }
 
@@ -948,14 +937,12 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
 
     auto q = c.alloc<__nv_bfloat16>(tokens, q_heads * head_dim);
     if (!c.is_measuring()) {
-        const int64_t rope_pos0 = static_cast<int64_t>(pos0) + state_->rope_pos_delta;
         if (head_dim <= 256) {
             kernels_q4::qsa_qkv_prep_bf16(
                 qg_ptr, qg_row_stride, k_src_ptr, k_src_stride, v_src_ptr, v_src_stride,
                 lw.qsa.q_norm, lw.qsa.k_norm, q.data, k.data, v.data, tokens, q_heads, kv_heads,
-                head_dim, rotary_dim, model_.rms_norm_eps, model_.rope_theta,
-                pos_dev ? int64_t{0} : rope_pos0, pos_dev ? (pos_dev + 1) : nullptr,
-                mrope_thw == nullptr, c.stream);
+                head_dim, rotary_dim, model_.rms_norm_eps, model_.rope_theta, pos_dev ? 0 : pos0,
+                pos_dev ? (pos_dev + 1) : nullptr, mrope_thw == nullptr, c.stream);
             if (mrope_thw != nullptr) {
                 kernels_q4::apply_imrope_neox_bf16(q.data, k.data, mrope_thw, tokens, q_heads,
                                                    kv_heads, head_dim, rotary_dim,
@@ -985,7 +972,7 @@ nn::Tensor<__nv_bfloat16> Qwen4Runtime::run_qsa_layer(nn::Ctx& c, const LayerWei
                 ra.tokens = tokens;
                 ra.q_heads = q_heads;
                 ra.kv_heads = kv_heads;
-                ra.pos_offset = pos_dev ? int64_t{0} : rope_pos0;
+                ra.pos_offset = pos_dev ? 0 : pos0;
                 ra.positions = pos_dev ? (pos_dev + 1) : nullptr;
                 ra.pos_stride = 0;
                 ra.params.theta = model_.rope_theta;
@@ -1215,7 +1202,7 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
     const int tokens = x.rows;
     const int hidden = model_.hidden;
     const int hc_count = model_.hc_count > 0 ? model_.hc_count : k_hc_count;
-    const kernels::moe::Shape shape = nn::moe_shape(model_);
+    const kernels::moe::Shape shape = kernels::moe::Shape::from(model_);
     next_hc_q8_ready = false;
 
     auto tmp = c.scope();
@@ -1326,21 +1313,20 @@ void Qwen4Runtime::run_moe_and_combine(nn::Ctx& c, const LayerWeights& lw,
             const int32_t* const exec_idx = cache.active() ? slot_idx.data : top_idx.data;
             const auto* x_u16 = reinterpret_cast<const uint16_t*>(x.data);
             const float* exl3_slots_f32 = nullptr;
-            const kernels::moe::LaunchPolicy mpol =
-                nn::moe_policy(cfg_.facts, cfg_.profile.precision.paths);
             if (use_exl3_v2) {
                 exl3_slots_f32 = kernels::moe::exl3_up_down_slots(
                     x_u16, tokens, exec_idx, top_wts.data, lw.moe.experts, exl3_ws.data,
-                    exl3_ws.bytes, mpol, c.stream, shape);
+                    exl3_ws.bytes, cfg_.facts, cfg_.profile.precision.paths, c.stream, shape);
             } else {
                 auto* act_u16 = reinterpret_cast<uint16_t*>(up_act.data);
-                kernels::moe::up(x_u16, tokens, exec_idx, lw.moe.experts, act_u16, mpol, c.stream,
-                                 shape);
+                kernels::moe::up(x_u16, tokens, exec_idx, lw.moe.experts, act_u16, cfg_.facts,
+                                 cfg_.profile.precision.paths, c.stream, shape);
 
                 kernels::moe::Workspace mws{state_->moe_scratch, state_->moe_scratch_bytes,
                                             state_->moe_counters, state_->moe_counter_bytes};
                 kernels::moe::down(act_u16, tokens, exec_idx, top_wts.data, lw.moe.experts, nullptr,
-                                   nullptr, moe_acc.data, nullptr, mws, mpol, c.stream, shape);
+                                   nullptr, moe_acc.data, nullptr, mws, cfg_.facts,
+                                   cfg_.profile.precision.paths, c.stream, shape);
             }
             if (fork_shared) {
                 state_->fork_event.wait(state_->aux_stream.get());
@@ -1546,7 +1532,13 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
                                             static_cast<std::size_t>(m));
     stage_embed_if_host(tok_span);
     if (state_->has_ple) {
-        stage_ple_from_history(tok_span);
+        const int n_prev = std::max(0, weights_->ple_table.params().ngram_size - 1);
+        const int hist_len = static_cast<int>(state_->token_history.size());
+        const int take = std::min(n_prev, hist_len);
+        const std::span<const int32_t> prev_span(
+            take > 0 ? (state_->token_history.data() + (hist_len - take)) : nullptr,
+            static_cast<std::size_t>(take));
+        stage_ple_async(tok_span, prev_span);
         state_->ple_ready_event.wait(stream_.get());
     }
 
@@ -1594,116 +1586,6 @@ const float* Qwen4Runtime::run_decode_impl(int m, bool allow_graph, bool record_
     }
 
     return state_->dev_logits;
-}
-
-void Qwen4Runtime::stage_ple_from_history(std::span<const int32_t> tokens) {
-    const int n_prev = std::max(0, weights_->ple_table.params().ngram_size - 1);
-    const int hist_len = static_cast<int>(state_->token_history.size());
-    const int take = std::min(n_prev, hist_len);
-    const std::span<const int32_t> prev_span(
-        take > 0 ? (state_->token_history.data() + (hist_len - take)) : nullptr,
-        static_cast<std::size_t>(take));
-    stage_ple_async(tokens, prev_span);
-}
-
-std::size_t Qwen4Runtime::wide_ckpt_bytes() const noexcept {
-    constexpr std::size_t k_align_bytes = 256;
-    std::size_t total = 0;
-    for (const auto& [ptr, bytes] : wide_ckpt_regions(*state_)) {
-        if (bytes > 0 && ptr != nullptr) total += math::align_up(bytes, k_align_bytes);
-    }
-    return total;
-}
-
-void Qwen4Runtime::copy_wide_checkpoint(bool save) {
-    constexpr std::size_t k_align_bytes = 256;
-    SEPPIA_CHECK(wide_ckpt_bytes() <= state_->snap_scratch_bytes,
-                 "qwen4: snap_arena too small for wide checkpoint");
-    auto* base = static_cast<std::byte*>(state_->snap_arena.data());
-    std::size_t off = 0;
-    for (const auto& [live, bytes] : wide_ckpt_regions(*state_)) {
-        if (bytes == 0 || live == nullptr) continue;
-        void* const dst = save ? static_cast<void*>(base + off) : live;
-        const void* const src = save ? live : static_cast<const void*>(base + off);
-        CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToDevice, stream_.get()));
-        off += math::align_up(bytes, k_align_bytes);
-    }
-}
-
-Qwen4Runtime::WidePassOut Qwen4Runtime::run_wide_layers(std::span<const int32_t> tokens, int pos0,
-                                                        int pinned_slot, bool record_taps,
-                                                        bool need_final_h) {
-    const int n = static_cast<int>(tokens.size());
-    SEPPIA_CHECK(n > 0 && n <= draft::k_suffix_wide_max_tokens + 1 && n <= prefill_chunk_cap(),
-                 "qwen4::run_wide_layers: width out of range");
-    SEPPIA_CHECK(pos0 >= 0 && pos0 + n <= state_->max_ctx,
-                 "qwen4::run_wide_layers: position exceeds max_ctx_tokens");
-    SEPPIA_CHECK(pinned_slot == 0 || pinned_slot == 1, "qwen4::run_wide_layers: invalid slot");
-
-    ensure_kv_capacity(pos0 + n);
-
-    const int hidden = model_.hidden;
-    const int hc_count = model_.hc_count > 0 ? model_.hc_count : k_hc_count;
-    const int hc_dim = hc_count * hidden;
-    const int ple_layer = state_->has_ple ? model_.ple_layer_idx : -1;
-    if (state_->has_ple && ple_layer == 0) stage_ple_from_history(tokens);
-
-    nn::Ctx c = nn::Ctx::over(state_->prefill_scratch.data(),
-                              state_->prefill_scratch.capacity_bytes(), stream_.get());
-    auto hc_state = c.alloc<__nv_bfloat16>(n, hc_dim);
-    auto hc_norm = c.alloc<__nv_bfloat16>(n, hc_dim);
-    auto taps = record_taps ? c.alloc<uint16_t>(n, num_taps_ * hidden) : nn::Tensor<uint16_t>{};
-
-    {
-        auto sc = c.scope();
-        nn::Embedding emb{};
-        emb.table = weights_->embed;
-        emb.paths = &cfg_.profile.precision.paths;
-        nn::Tensor<__nv_bfloat16> emb_out{};
-        if (weights_->embed_on_host) {
-            emb_out = emb.forward_host(c, tokens);
-        } else {
-            int32_t* const pinned_dst = state_->host_wide_tokens_pinned[pinned_slot];
-            std::memcpy(pinned_dst, tokens.data(), static_cast<std::size_t>(n) * sizeof(int32_t));
-            auto tok_dev = c.alloc<int32_t>(n, 1);
-            CUDA_CHECK(cudaMemcpyAsync(tok_dev.data, pinned_dst,
-                                       static_cast<std::size_t>(n) * sizeof(int32_t),
-                                       cudaMemcpyHostToDevice, c.stream));
-            emb_out = emb(c, tok_dev.data, n);
-        }
-        kernels_q4::broadcast_hc_init(emb_out.data, hc_state.data, n, hidden, hc_count, c.stream);
-    }
-
-    bool hc_norm_valid = false;
-    bool hc_q8_valid = false;
-    for (int il = 0; il < model_.num_layers; ++il) {
-        if (il == ple_layer) {
-            if (ple_layer > 0) stage_ple_from_history(tokens);
-            state_->ple_ready_event.wait(stream_.get());
-        }
-        run_layer(c, il, hc_state, hc_norm, hc_norm_valid, hc_q8_valid,
-                  next_layer_norm_w(il, model_.num_layers, false), false, pos0, nullptr, nullptr,
-                  true, false, false, record_taps ? taps.data : nullptr);
-        if (state_->has_ple && il == ple_layer) {
-            state_->ple_consumed_event.record(stream_.get());
-            state_->ple_dev_in_use = true;
-        }
-    }
-
-    const int last_slot = tap_slot_[static_cast<std::size_t>(model_.num_layers - 1)];
-    nn::Tensor<__nv_bfloat16> final_h{};
-    if (need_final_h || (record_taps && last_slot >= 0)) {
-        bool dummy_q8 = false;
-        uint16_t* const head_taps = (record_taps && last_slot >= 0) ? taps.data : nullptr;
-        final_h = run_hc_mix(c, weights_->hc_head, hc_state, {}, nullptr, false, false, head_taps,
-                             num_taps_, last_slot, dummy_q8);
-    }
-
-    const uint16_t* const tap_ptr =
-        record_taps
-            ? taps.data
-            : (wants_raw_hc_ ? reinterpret_cast<const uint16_t*>(hc_state.data) : nullptr);
-    return WidePassOut{need_final_h ? final_h : nn::Tensor<__nv_bfloat16>{}, tap_ptr};
 }
 
 PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* drafter) {
@@ -1798,9 +1680,14 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                 : std::span<const int32_t>(all_sanitized.data() + done, static_cast<std::size_t>(n));
 
         auto stage_chunk_ple = [&] {
-            stage_ple_from_history(chunk_toks);
+            const int n_prev = std::max(0, weights_->ple_table.params().ngram_size - 1);
+            const int hist_len = static_cast<int>(state_->token_history.size());
+            const int take = std::min(n_prev, hist_len);
+            const std::span<const int32_t> prev_span(
+                take > 0 ? (state_->token_history.data() + (hist_len - take)) : nullptr,
+                static_cast<std::size_t>(take));
+            stage_ple_async(chunk_toks, prev_span);
             if (done + n < total) {
-                const int n_prev = std::max(0, weights_->ple_table.params().ngram_size - 1);
                 const int next_n = std::min(chunk_cap, total - (done + n));
                 const std::span<const int32_t> next_toks = req.tokens.subspan(
                     static_cast<std::size_t>(done + n), static_cast<std::size_t>(next_n));

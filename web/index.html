@@ -406,19 +406,8 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
             <div><label for="param-max" class="mono muted" style="display:block;font-size:11.5px">max tokens</label><input id="param-max" type="number" min="1" max="1048576" placeholder="context" class="mono-num field"></div>
             <div><label for="param-top-p" class="mono muted" style="display:block;font-size:11.5px">top_p</label><input id="param-top-p" type="number" min="0.05" max="1" step="0.05" placeholder="default" class="mono-num field"></div>
-            <div><label for="param-top-k" class="mono muted" style="display:block;font-size:11.5px">top_k</label><input id="param-top-k" type="number" min="0" step="1" placeholder="default" class="mono-num field"></div>
-            <div><label for="param-min-p" class="mono muted" style="display:block;font-size:11.5px">min_p</label><input id="param-min-p" type="number" min="0" max="1" step="0.01" placeholder="0" class="mono-num field"></div>
-            <div><label for="param-pres-pen" class="mono muted" style="display:block;font-size:11.5px">presence_penalty</label><input id="param-pres-pen" type="number" min="-2" max="2" step="0.1" placeholder="0" class="mono-num field"></div>
-            <div><label for="param-freq-pen" class="mono muted" style="display:block;font-size:11.5px">frequency_penalty</label><input id="param-freq-pen" type="number" min="-2" max="2" step="0.1" placeholder="0" class="mono-num field"></div>
-            <div><label for="param-rep-pen" class="mono muted" style="display:block;font-size:11.5px">repeat_penalty</label><input id="param-rep-pen" type="number" min="0.1" max="5" step="0.05" placeholder="1" class="mono-num field"></div>
-            <div><label for="param-seed" class="mono muted" style="display:block;font-size:11.5px">seed</label><input id="param-seed" type="number" step="1" placeholder="random" class="mono-num field"></div>
           </div>
           <div><label for="param-system" class="mono muted" style="display:block;font-size:11.5px">system prompt</label><textarea id="param-system" rows="3" placeholder="Optional system instructions..." class="field"></textarea></div>
-          <div id="api-key-row" class="hidden">
-            <label for="param-api-key" class="mono muted" style="display:block;font-size:11.5px">api key</label>
-            <input id="param-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="required by this server" class="field">
-            <div id="api-key-hint" class="mono faint hidden" style="font-size:10.5px;margin-top:5px">Server rejected that request. Enter the key, then send again.</div>
-          </div>
         </div>
       </div>
 
@@ -492,52 +481,6 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
 <script>
 (() => {
   const K_SESS = 'seppia.sessions.v1', K_CFG = 'seppia.settings.v1', K_THEME = 'seppia.theme';
-  const K_KEY = 'seppia.apiKey';
-
-  const readKey = () => { try { return localStorage.getItem(K_KEY) || ''; } catch (_) { return ''; } };
-  const writeKey = (v) => {
-    try { v ? localStorage.setItem(K_KEY, v) : localStorage.removeItem(K_KEY); } catch (_) {}
-  };
-  const withKey = (headers) => {
-    const h = Object.assign({}, headers || {});
-    const k = readKey();
-    if (k) h['Authorization'] = 'Bearer ' + k;
-    return h;
-  };
-  const showKeyRow = (hint) => {
-    $('api-key-row').classList.remove('hidden');
-    $('api-key-hint').classList.toggle('hidden', !hint);
-  };
-  const requireKey = () => showKeyRow(true);
-
-  const keyLink = () => h('button', {
-    type: 'button',
-    cls: 'mono faint',
-    style: 'font-size:10.5px;margin-top:6px;display:block;text-decoration:underline;cursor:pointer',
-    on: {
-      click: (e) => {
-        e.stopPropagation();
-        showKeyRow(true);
-        setParams(true);
-        $('param-api-key').focus();
-      },
-    },
-  }, 'Enter API key in settings');
-  const syncApiKey = () => {
-    const el = $('param-api-key');
-    el.value = readKey();
-    if (el.value) showKeyRow(false);
-    el.addEventListener('input', () => {
-      writeKey(el.value.trim());
-      $('api-key-hint').classList.add('hidden');
-    });
-  };
-  const apiFetch = async (url, init, interactive) => {
-    const opts = init || {};
-    const res = await fetch(url, Object.assign({}, opts, { headers: withKey(opts.headers) }));
-    if (res.status === 401 && interactive) requireKey();
-    return res;
-  };
   const RAMP = ['░', '▒', '▓', '█'];
   const KW = new Set('const let var function return if else for while do switch case break continue class struct enum namespace template typename using typedef auto static inline constexpr consteval noexcept override final virtual public private protected new delete try catch throw import export from default async await yield def lambda pass with as in not and or is True False None true false null nullptr undefined fn pub mut impl trait match loop mod crate ref move where type interface package go defer chan select range map func int float double void bool char size_t int32_t int64_t uint32_t uint64_t uint8_t float16 __global__ __device__ __shared__ __host__ cudaError_t cudaStream_t SELECT FROM WHERE JOIN ORDER GROUP BY LIMIT INSERT UPDATE'.split(' '));
   const ICONS = {
@@ -581,7 +524,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
   const emptyEl = $('empty-state'), emptyMetaEl = $('empty-meta');
   let sessions = [], activeId = null, pendingImages = [], controller = null;
   let model = 'seppia', hasVision = false, lastStats = null, connTab = 'pi', hudLive = false, hudHistory = [], hudLastTurn = null;
-  const cfg = { enableThinking: true, effort: '', temperature: null, topP: null, topK: null, minP: null, presencePenalty: null, frequencyPenalty: null, repeatPenalty: null, seed: null, maxTokens: null, systemPrompt: '' };
+  const cfg = { enableThinking: true, effort: '', temperature: null, topP: null, maxTokens: null, systemPrompt: '' };
 
   const uid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -731,14 +674,8 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
     $('param-temp-clear').classList.toggle('hidden', !hasTemp);
     $('param-max').value = cfg.maxTokens ?? '';
     $('param-top-p').value = cfg.topP ?? '';
-    $('param-top-k').value = cfg.topK ?? '';
-    $('param-min-p').value = cfg.minP ?? '';
-    $('param-pres-pen').value = cfg.presencePenalty ?? '';
-    $('param-freq-pen').value = cfg.frequencyPenalty ?? '';
-    $('param-rep-pen').value = cfg.repeatPenalty ?? '';
-    $('param-seed').value = cfg.seed ?? '';
     $('param-system').value = cfg.systemPrompt || '';
-    $('params-dot').classList.toggle('hidden', !(hasTemp || cfg.topP != null || cfg.topK != null || cfg.minP != null || cfg.presencePenalty != null || cfg.frequencyPenalty != null || cfg.repeatPenalty != null || cfg.seed != null || cfg.maxTokens != null || cfg.systemPrompt?.trim()));
+    $('params-dot').classList.toggle('hidden', !(hasTemp || cfg.topP != null || cfg.maxTokens != null || cfg.systemPrompt?.trim()));
   }
 
   const setSidebar = (open) => { $('sidebar').classList.toggle('open', open); $('backdrop').classList.toggle('hidden', !open); };
@@ -751,7 +688,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
   async function pollLogs() {
     if ($('logs-drawer').classList.contains('hidden')) return;
     try {
-      const r = await apiFetch('/v1/logs', { cache: 'no-store' });
+      const r = await fetch('/v1/logs', { cache: 'no-store' });
       if (!r.ok) { txt('logs-meta', 'HTTP ' + r.status); return; }
       const data = await r.json();
       const rows = Array.isArray(data?.logs) ? data.logs : [];
@@ -974,12 +911,6 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
       ...(cfg.effort && { reasoning_effort: cfg.effort }),
       ...(cfg.temperature != null && { temperature: Number(cfg.temperature) }),
       ...(cfg.topP != null && { top_p: Number(cfg.topP) }),
-      ...(cfg.topK != null && { top_k: Number(cfg.topK) }),
-      ...(cfg.minP != null && { min_p: Number(cfg.minP) }),
-      ...(cfg.presencePenalty != null && { presence_penalty: Number(cfg.presencePenalty) }),
-      ...(cfg.frequencyPenalty != null && { frequency_penalty: Number(cfg.frequencyPenalty) }),
-      ...(cfg.repeatPenalty != null && { repeat_penalty: Number(cfg.repeatPenalty) }),
-      ...(cfg.seed != null && { seed: Number(cfg.seed) }),
       ...(cfg.maxTokens > 0 && { max_completion_tokens: Number(cfg.maxTokens) }),
     };
 
@@ -1048,7 +979,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
     };
 
     try {
-      const res = await apiFetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: controller.signal }, true);
+      const res = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: controller.signal });
       if (!res.ok) {
         let eMsg = 'HTTP ' + res.status;
         try {
@@ -1056,9 +987,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
           try { eMsg = JSON.parse(raw)?.error?.message || raw.trim() || eMsg; }
           catch (_) { if (raw.trim()) eMsg = 'HTTP ' + res.status + ': ' + raw.trim(); }
         } catch (_) {}
-        const err = new Error(eMsg);
-        if (res.status === 401) err.needsKey = true;
-        throw err;
+        throw new Error(eMsg);
       }
 
       const reader = res.body.getReader(), dec = new TextDecoder();
@@ -1133,12 +1062,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
       commitReply(false);
     } catch (e) {
       if (e?.name === 'AbortError') (msg.content || msg.reasoning || msg.tool_calls?.length) ? commitReply(true) : ui.wrap.remove();
-      else {
-        msg.error = formatError(e);
-        ui.err.textContent = msg.error;
-        if (e?.needsKey) ui.err.append(keyLink());
-        ui.err.classList.remove('hidden'); ui.foot.classList.remove('hidden');
-      }
+      else { msg.error = formatError(e); ui.err.textContent = msg.error; ui.err.classList.remove('hidden'); ui.foot.classList.remove('hidden'); }
     } finally {
       clearInterval(spinTimer);
       clearInterval(liveTimer); hudLive = false;
@@ -1223,7 +1147,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
 
   async function pollStats() {
     try {
-      const r = await apiFetch('/v1/stats', { cache: 'no-store' });
+      const r = await fetch('/v1/stats', { cache: 'no-store' });
       if (r.ok) return applyStats(await r.json());
       const hr = await fetch('/health', { cache: 'no-store' });
       if (hr.ok) { const j = await hr.json(); return applyStats({ model: j.model, queue: { running: j.running || 0, waiting: j.waiting || 0 } }); }
@@ -1263,7 +1187,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
   const clicks = {
     'sb-open': () => setSidebar(true), 'sb-close': () => setSidebar(false), backdrop: () => setSidebar(false),
     'new-chat': newChat, 'theme-btn': toggleTheme, 'connect-btn': () => setConnect(true), 'connect-close': () => setConnect(false),
-    'params-reset': () => { Object.assign(cfg, { temperature: null, topP: null, topK: null, minP: null, presencePenalty: null, frequencyPenalty: null, repeatPenalty: null, seed: null, maxTokens: null, systemPrompt: '' }); saveCfg(); },
+    'params-reset': () => { Object.assign(cfg, { temperature: null, topP: null, maxTokens: null, systemPrompt: '' }); saveCfg(); },
     'param-temp-clear': () => { cfg.temperature = null; saveCfg(); },
     'think-btn': () => { cfg.enableThinking = !cfg.enableThinking; saveCfg(); },
     'attach-btn': () => $('image-input').click(), 'send-btn': send, 'stop-btn': () => controller?.abort(),
@@ -1280,12 +1204,6 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
   on('param-temp', 'input', () => { cfg.temperature = Number($('param-temp').value); saveCfg(); });
   on('param-max', 'input', () => { const v = parseInt($('param-max').value, 10); cfg.maxTokens = v > 0 ? v : null; saveCfg(); });
   on('param-top-p', 'input', () => { const v = parseFloat($('param-top-p').value); cfg.topP = v > 0 && v <= 1 ? v : null; saveCfg(); });
-  on('param-top-k', 'input', () => { const raw = $('param-top-k').value.trim(); const v = parseInt(raw, 10); cfg.topK = raw !== '' && v >= 0 ? v : null; saveCfg(); });
-  on('param-min-p', 'input', () => { const raw = $('param-min-p').value.trim(); const v = parseFloat(raw); cfg.minP = raw !== '' && v >= 0 && v <= 1 ? v : null; saveCfg(); });
-  on('param-pres-pen', 'input', () => { const raw = $('param-pres-pen').value.trim(); const v = parseFloat(raw); cfg.presencePenalty = raw !== '' && v >= -2 && v <= 2 ? v : null; saveCfg(); });
-  on('param-freq-pen', 'input', () => { const raw = $('param-freq-pen').value.trim(); const v = parseFloat(raw); cfg.frequencyPenalty = raw !== '' && v >= -2 && v <= 2 ? v : null; saveCfg(); });
-  on('param-rep-pen', 'input', () => { const raw = $('param-rep-pen').value.trim(); const v = parseFloat(raw); cfg.repeatPenalty = raw !== '' && v > 0 ? v : null; saveCfg(); });
-  on('param-seed', 'input', () => { const raw = $('param-seed').value.trim(); const v = parseInt(raw, 10); cfg.seed = raw !== '' && Number.isInteger(v) ? v : null; saveCfg(); });
   on('param-system', 'input', () => { cfg.systemPrompt = $('param-system').value; saveCfg(); });
   on('effort-select', 'change', () => { cfg.effort = $('effort-select').value; saveCfg(); });
   on('image-input', 'change', () => { addImages($('image-input').files); $('image-input').value = ''; });
@@ -1318,7 +1236,7 @@ input[type=range].sf-range::-moz-range-thumb{width:13px;height:13px;border-radiu
     }
   });
 
-  load(); syncTheme(); syncSettings(); syncApiKey(); renderSessions(); renderChat(); pollStats();
+  load(); syncTheme(); syncSettings(); renderSessions(); renderChat(); pollStats();
   setInterval(() => { if (!document.hidden) pollStats(); }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStats(); });
 })();

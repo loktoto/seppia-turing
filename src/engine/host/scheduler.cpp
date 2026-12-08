@@ -126,7 +126,6 @@ SchedulerStats Scheduler::stats() const {
 }
 
 void Scheduler::close() {
-    std::lock_guard close_lock(close_mu_);
     {
         std::lock_guard lock(mu_);
         closed_ = true;

@@ -20,19 +20,15 @@ struct Gate {
     bool seen = false;
     bool off = false;
     bool warn_off = false;
-    std::string reason;
+    const char* reason = nullptr;
 
-    void hit(bool active, std::string_view off_reason = {}, bool is_warn = true) {
+    void hit(bool active, const char* off_reason = nullptr, bool is_warn = true) noexcept {
         seen = true;
         if (!active && (!off || (is_warn && !warn_off))) {
             off = true;
             warn_off = is_warn;
-            reason = off_reason.empty() ? std::string("unknown") : std::string(off_reason);
+            reason = off_reason ? off_reason : "unknown";
         }
-    }
-
-    void hit(bool active, const char* off_reason, bool is_warn = true) {
-        hit(active, off_reason ? std::string_view(off_reason) : std::string_view{}, is_warn);
     }
 };
 

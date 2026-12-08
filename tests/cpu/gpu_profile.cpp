@@ -233,58 +233,5 @@ int main() {
         SEPPIA_TEST_CHECK(desc.find("k8v4") != std::string::npos);
     }
 
-    {
-        SEPPIA_TEST_CHECK(format_cuda_version(0).empty());
-        SEPPIA_TEST_CHECK(format_cuda_version(12080) == "12.8");
-        SEPPIA_TEST_CHECK(format_cuda_version(13040) == "13.4");
-
-        SEPPIA_TEST_CHECK(l2_hints_build_off_reason(12080) == "built with CUDA 12.8, needs 13.4+");
-        SEPPIA_TEST_CHECK(l2_hints_build_off_reason(13040) == "disabled at build time (SEPPIA_L2_HINTS=0)");
-        SEPPIA_TEST_CHECK(l2_hints_build_off_reason(0) == "needs CUDA 13.4+ toolkit");
-
-        Facts f = make_4090();
-        f.cuda_toolkit_version = 13040;
-        f.cuda_runtime_version = 13040;
-        f.cuda_driver_version = 13050;
-        f.has_l2_hints_compiled = true;
-        f.has_l2_evict_first = true;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "disabled by profile");
-
-        f.has_l2_evict_first = false;
-        f.has_l2_hints_compiled = false;
-        f.cuda_toolkit_version = 12080;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "built with CUDA 12.8, needs 13.4+");
-
-        Overrides want_l2{};
-        want_l2.paths.l2_hints = L2HintMode::evict_first;
-        bool caught = false;
-        try {
-            (void)pick(f, Preset::rtx_4090, want_l2);
-        } catch (const std::invalid_argument& e) {
-            caught = std::string(e.what()).find("built with CUDA 12.8, needs 13.4+") != std::string::npos;
-        }
-        SEPPIA_TEST_CHECK(caught);
-
-        f.cuda_toolkit_version = 13040;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "disabled at build time (SEPPIA_L2_HINTS=0)");
-
-        f.has_l2_hints_compiled = true;
-        f.cc_major = 7;
-        f.cc_minor = 5;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "requires sm_80+");
-
-        f.cc_major = 8;
-        f.cc_minor = 9;
-        f.cuda_runtime_version = 12080;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "runtime 12.8, needs 13.4+");
-
-        f.cuda_runtime_version = 13040;
-        f.cuda_driver_version = 12020;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "driver 12.2, needs 12.4+");
-
-        f.cuda_driver_version = 0;
-        SEPPIA_TEST_CHECK(l2_hints_off_reason(f) == "driver < 12.4");
-    }
-
     });
 }

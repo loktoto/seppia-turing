@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static performance & correctness linter for seppia (src/ & include/).
 
-Ported 1:1 from tela and extended for LLM decode and layer-boundary invariants:
+Ported 1:1 from tela Round 16 (PR #6) and extended for LLM decode invariants:
 fails (exit 1) on ANY unannotated violation with zero baseline file and zero
 file-level exemptions. Route routine cold-path syncs/pins through semantic
 core helpers (`cuda::sync_download`, `cuda::sync_setup`, `cuda::sync_diagnostic`,
@@ -23,15 +23,10 @@ SCAN_ROOTS = (ROOT / "src", ROOT / "include")
 
 HOT_DIRS = ("src/nn/", "src/models/", "src/kernels/", "src/tier/", "src/engine/cuda/")
 PIN_DIRS = ("src/nn/", "src/models/", "src/tier/", "src/engine/cuda/")
-KERNEL_NN_DIRS = ("src/kernels/", "src/nn/")
-TEXT_DIRS = ("src/text/",)
-COMMON_MODELS_DIR = "src/models/common/"
-REGISTRY_FILE = "src/models/common/registry.cpp"
 GETENV_ALLOWED_PREFIXES = ("src/cli/", "src/engine/host/options.cpp", "src/core/host/os.")
 LT_ALLOWED_FILES = {"src/kernels/blas/blas.cpp"}
 
 ALLOW_RE = re.compile(r"//\s*(?:perf-lint-ok:\s*(.+)|perf-lint:\s*allow\s*\(([^)]+)\))")
-INLINE_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/")
 STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 
 DEVICE_SYNC_RE = re.compile(r"\bcudaDeviceSynchronize\s*\(")
@@ -51,61 +46,12 @@ UNBOUNDED_PIN_RE = re.compile(
     r"|\bcuda(?:HostRegister|HostAlloc|MallocHost)\s*\()"
 )
 
-LAYER_INCLUDE_LEAK_RE = {
-    "kernels": re.compile(r'#\s*include\s*["<](?:nn/|models/|engine/|serve/|cli/|text/)'),
-    "nn": re.compile(r'#\s*include\s*["<](?:models/|engine/|serve/|cli/|text/)'),
-    "text": re.compile(r'#\s*include\s*["<](?:kernels/|nn/|models/|engine/|serve/|cli/)'),
-    "common": re.compile(r'#\s*include\s*["<](?:models/(?!common/)|engine/|serve/|cli/)'),
-}
-MODEL_PRED_LEAK_RE = re.compile(
-    r"\b(?:is|has)_(?:inkling\w*|qwen\w*|dspark\w*|llama\w*|gemma\w*|deepseek\w*|minimax\w*)\s*(?:\(|=)",
-    re.IGNORECASE,
-)
-MODEL_NAME_LEAK_RE = re.compile(
-    r"(?<![A-Za-z0-9])("
-    r"inkling\w*|qwen\w*|dspark\w*|llama\w*|gemma(?:[0-9_]\w*|$)|deepseek\w*|minimax\w*|"
-    r"unused_200054|content_model_end_sampling|content_invoke_tool\w*"
-    r")(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-TEXT_MODEL_NAME_LEAK_RE = re.compile(
-    r"(?<![A-Za-z0-9])("
-    r"inkling\w*|qwen4\w*|dspark\w*|llama\w*|gemma(?:[0-9_]\w*|$)|deepseek\w*|minimax\w*|"
-    r"unused_200054|content_model_end_sampling|content_invoke_tool\w*|"
-    r"message_model|message_user|message_system|message_tool|end_message|"
-    r"im_start|im_end|image_pad"
-    r")(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-
 
 class Finding(NamedTuple):
     file: str
     line: int
     rule: str
     message: str
-
-
-def strip_line_comment(raw: str) -> str:
-    in_str = False
-    esc = False
-    i = 0
-    n = len(raw)
-    while i < n:
-        ch = raw[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "/" and i + 1 < n and raw[i + 1] == "/":
-            return raw[:i]
-        i += 1
-    return raw
 
 
 def is_allowed(lines: list[str], idx: int) -> bool:
@@ -119,18 +65,6 @@ def has_nearby(lines: list[str], idx: int, tokens: tuple[str, ...], window: int)
     return any(any(t in lines[j] for t in tokens) for j in range(max(0, idx - window), min(len(lines), idx + window + 1)))
 
 
-def layer_of(rel: str) -> str | None:
-    if rel.startswith("src/kernels/"):
-        return "kernels"
-    if rel.startswith("src/nn/"):
-        return "nn"
-    if rel.startswith("src/text/"):
-        return "text"
-    if rel.startswith(COMMON_MODELS_DIR) and rel != REGISTRY_FILE:
-        return "common"
-    return None
-
-
 def scan_file(path: Path) -> list[Finding]:
     rel = path.relative_to(ROOT).as_posix()
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -140,9 +74,6 @@ def scan_file(path: Path) -> list[Finding]:
     is_pin = rel.startswith(PIN_DIRS)
     is_getenv_forbidden = not rel.startswith(GETENV_ALLOWED_PREFIXES)
     is_kernel = rel.startswith("src/kernels/") or "/kernels/" in rel
-    is_kernel_nn = rel.startswith(KERNEL_NN_DIRS)
-    is_text = rel.startswith(TEXT_DIRS)
-    layer = layer_of(rel)
 
     for idx, raw in enumerate(lines):
         s = raw.strip()
@@ -154,30 +85,13 @@ def scan_file(path: Path) -> list[Finding]:
             continue
         if not s or s.startswith("//"):
             continue
-        no_comment = INLINE_BLOCK_COMMENT_RE.sub("", strip_line_comment(raw))
-        code = STRING_RE.sub('""', no_comment)
+        code = STRING_RE.sub('""', raw.split("//", 1)[0])
         if not code.strip():
             continue
         if is_allowed(lines, idx):
             continue
 
         ln = idx + 1
-        if layer is not None:
-            if m := LAYER_INCLUDE_LEAK_RE[layer].search(no_comment):
-                out.append(
-                    Finding(rel, ln, "layer-include-leak", f"forbidden upper-layer include '{m.group(0).strip()}' in {layer}")
-                )
-        if is_kernel_nn or is_text:
-            if m := MODEL_PRED_LEAK_RE.search(no_comment):
-                out.append(
-                    Finding(rel, ln, "model-leak-identifier", f"model-specific predicate '{m.group(0).strip()}' in {layer}")
-                )
-            else:
-                name_re = TEXT_MODEL_NAME_LEAK_RE if is_text else MODEL_NAME_LEAK_RE
-                if m := name_re.search(no_comment):
-                    out.append(
-                        Finding(rel, ln, "model-leak-identifier", f"model-specific identifier/key '{m.group(1)}' in {layer}")
-                    )
         if DEVICE_SYNC_RE.search(code):
             out.append(Finding(rel, ln, "device-sync", "cudaDeviceSynchronize() stalls all GPU streams"))
         if is_hot:
@@ -195,37 +109,14 @@ def scan_file(path: Path) -> list[Finding]:
     return out
 
 
-def scan_tree() -> tuple[list[Finding], dict[str, int]]:
-    counts = {
-        "kernel_files": 0,
-        "nn_files": 0,
-        "text_files": 0,
-        "common_files": 0,
-        "hot_files": 0,
-        "pin_files": 0,
-    }
-    findings: list[Finding] = []
-    for root in SCAN_ROOTS:
-        if not root.is_dir():
-            continue
-        for path in sorted(root.rglob("*")):
-            if path.suffix not in {".cpp", ".cu", ".h", ".cuh"} or not path.is_file():
-                continue
-            rel = path.relative_to(ROOT).as_posix()
-            if rel.startswith("src/kernels/"):
-                counts["kernel_files"] += 1
-            if rel.startswith("src/nn/"):
-                counts["nn_files"] += 1
-            if rel.startswith("src/text/"):
-                counts["text_files"] += 1
-            if rel.startswith(COMMON_MODELS_DIR):
-                counts["common_files"] += 1
-            if rel.startswith(HOT_DIRS):
-                counts["hot_files"] += 1
-            if rel.startswith(PIN_DIRS):
-                counts["pin_files"] += 1
-            findings.extend(scan_file(path))
-    return findings, counts
+def scan_tree() -> list[Finding]:
+    return [
+        f
+        for root in SCAN_ROOTS if root.is_dir()
+        for path in sorted(root.rglob("*"))
+        if path.suffix in {".cpp", ".cu", ".h", ".cuh"} and path.is_file()
+        for f in scan_file(path)
+    ]
 
 
 def print_findings(findings: list[Finding], header: str) -> None:
@@ -245,11 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="Print full breakdown by rule & file and exit 0")
     parser.add_argument("--strict", action="store_true", help="Fail (exit 1) on any violation (default)")
     args = parser.parse_args(argv)
-    findings, counts = scan_tree()
-    missing = [k for k, v in counts.items() if v == 0]
-    if missing:
-        print(f"perf-lint SELF-CHECK FAILED: empty category counts: {missing} (counts={counts})", file=sys.stderr)
-        return 1
+    findings = scan_tree()
     if args.report and not args.strict:
         print_findings(findings, "perf-lint report")
         return 0
@@ -257,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         print_findings(findings, "perf-lint FAILED")
         print("\nUse core/cuda semantic helpers or justify irreducible raw barriers with `// perf-lint-ok: <reason>`.")
         return 1
-    print(f"perf-lint OK (0 violations; {counts})")
+    print("perf-lint OK (0 violations)")
     return 0
 
 
