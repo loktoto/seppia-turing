@@ -1,15 +1,17 @@
 # Benchmarks
 
-All results were produced on the same machine with [`harness/measure.py`](../harness/measure.py):
+The Seppia streaming results and most comparison results were recorded on the same machine with [`harness/measure.py`](../harness/measure.py):
 OpenAI-compatible streaming completions, `temperature=0`, `enable_thinking=false`, real generated
 text, exact token counts from the server's `usage` block. Long-context runs additionally verify
 needle recall (`VIOLET-783154`) and `abs(prompt_tokens - target) < 128`.
+
+The llama.cpp baseline uses its native completion timing, not the same streaming method. See [raw result index](../results/SUMMARY.md).
 
 ## Machine
 
 | | |
 |---|---|
-| GPU | modded RTX 2080 Ti, 22 GB GDDR6, `sm_75`, 68 SMs, 616 GB/s |
+| GPU | modded RTX 2080 Ti, 22 GB GDDR6, `sm_75`, 68 SMs; reference-card bandwidth 616 GB/s |
 | OS | Windows 11, WDDM 2.x |
 | CUDA | 13.4 runtime (13.0 toolkit on the build box) |
 | Model | `Qwen4-35B-A3B-UD-IQ4_XS` + `Qwen4-35B-A3B-engram-Q8_0` PLE |
@@ -91,9 +93,9 @@ The final number is the end of a sequence. These are the runs that changed the d
 | Change | Short | 16K | 256K decode | Note |
 |---|---:|---:|---:|---|
 | First `sm_75` build, scalar BF16 emulation | — | — | 45.93 | Before native QSA |
-| Native FP16 QSA indexer | 133.07 | — | 50.90 | +17.7 % at 256K |
+| Native FP16 QSA indexer | — | — | 50.90 | +10.8% vs the 45.93 checkpoint; not an isolated A/B |
 | `tile_m = 32` + aligned tail split | — | 57.67 | — | 16K recall fixed |
-| Partial-layer MoE cache, 1,500 MB host | 137.73 | — | 51.65 | 95.6 % hit rate |
+| Host budget 1,800 MB, prefill 512 | — | — | 51.65 | intermediate configuration |
 | Final shipped binary | **135.02** | **91.96** | **54.08** | all fixes |
 
 A few runs are deliberately not in the table because they were diagnostics, not candidates:

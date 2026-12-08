@@ -13,19 +13,19 @@ The preview base does not include later upstream fixes. **Run any branch on your
 
 ## Fork it on GitHub
 
-1. Open [`loktoto/seppia-turing`](https://github.com/loktoto/seppia-turing), select **Fork**, choose your account, and create the fork. If GitHub offers **Copy the main branch only**, leave it unchecked to include the preview branch.
-2. Replace `YOUR-GITHUB-USER` with your account name and clone your fork. Create your own work branch from the published preview:
+1. Open [`loktoto/seppia-turing`](https://github.com/loktoto/seppia-turing), select **Fork**, choose your account, and create the fork. Keep **Copy the main branch only** enabled unless you specifically need the historical preview.
+2. Replace `YOUR-GITHUB-USER` with your account name and clone your fork. Create your own work branch from the current main:
 
 ```sh
 git clone https://github.com/YOUR-GITHUB-USER/seppia-turing.git
 cd seppia-turing
 git remote add turing-source https://github.com/loktoto/seppia-turing.git
-git fetch turing-source refs/heads/preview/sm75-turing
-git switch -c sm75-work 0097ba7b35ee005866b5600ac0491f69d286fcfa
+git fetch turing-source main
+git switch -c sm75-work turing-source/main
 git rev-parse HEAD
 ```
 
-Fetching the preview explicitly works even when your fork only copied `main`. The printed SHA should match the full pinned SHA above. `origin` is your fork; `turing-source` is the public preview you fetched. Keep changes on your own working branch.
+Record the printed SHA for reproducibility. `origin` is your fork; `turing-source` is the maintained Turing fork. For historical preview reproduction only, fetch `refs/heads/preview/sm75-turing` and check out `0097ba7b35ee005866b5600ac0491f69d286fcfa`. Keep changes on your own working branch.
 
 Seppia is copyright **ScrapeGraphAI Inc. (d/b/a Sfumato AI)** and upstream contributors. Keep the [Business Source License 1.1](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.txt); the license has version-specific change dates and an Additional Use Grant. Follow the license in the exact revision you use, including any production-use restrictions. Copyright and third-party terms do not become yours by forking. This repository does **not** distribute full model checkpoint weights. Obtain the supported model and any optional drafter from their authorized providers under their separate terms; never commit weights or private prompts to your fork, issue or result.
 

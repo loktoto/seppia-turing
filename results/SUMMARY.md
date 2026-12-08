@@ -1,6 +1,6 @@
 # Raw results
 
-Every JSON here is a full `measure.py` report: server-reported usage, first-token time, total time,
+Except for the native llama.cpp baseline, the JSON files here are `measure.py` reports: server-reported usage, first-token time, total time,
 streamed decode rate, and the generated text (for recall checks).
 
 ## Final shipped binary
@@ -21,8 +21,7 @@ streamed decode rate, and the generated text (for recall checks).
 | `20261208-061536-seppia-sm75-qsa16-256k.json` | native FP16 QSA indexer | 50.90 tok/s |
 | `20261208-064242-seppia-sm75-split512-16k.json` | aligned tail split | 57.67 tok/s @ 16K |
 
-The final binary combines the QSA indexer, the tail split, and the 1,500 MB host profile, which is
-why it is faster than any individual checkpoint.
+The final binary combines the QSA indexer, the tail split, and the 1,500 MB host profile, but these runs do not isolate the effect of any single change.
 
 ## Comparison engines
 
@@ -38,7 +37,7 @@ why it is faster than any individual checkpoint.
 | `20261208-014927-strata-df2-65k-turbo-256k.json` | Strata Hybrid | 256K | 76.54 tok/s |
 
 The llama.cpp file uses its native `/completion` timing fields, not `measure.py` streaming; the
-`median_decode_tps` field is the comparable number.
+`median_decode_tps` field is the native decode timing; it is not an identical measurement method.
 
 ## Reading a report
 
