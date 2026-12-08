@@ -24,8 +24,7 @@ inference engine that targets **Ampere and newer** (`sm_86`, `sm_89`, `sm_120a`)
 are built on `mma.m16n8k16.bf16`, `mma.m16n8k32.s8`, `cp.async`, and FP8.
 
 This repository is the same engine **ported to real Turing hardware** — an `sm_75` RTX 2080 Ti
-(22 GB modded, 68 SMs) on Windows 11 with the CUDA 13.4 runtime — and tuned until it beat every Ampere-oriented
-engine we could put on the same card at the same context.
+(22 GB modded, 68 SMs) on Windows 11 with the CUDA 13.4 runtime. The results below are for this test setup, not a general ranking.
 
 It is not an emulation layer. Every hot path now uses instructions the 2080 Ti actually has:
 
@@ -46,14 +45,14 @@ with an **850 MiB** SealKV cache, DFlash2 + Suffix speculative decoding, and CUD
 
 ## Measured results
 
-All numbers below were produced by the harness in [`harness/measure.py`](harness/measure.py) on the
-same machine, same model, same prompts, `temperature=0`, streamed completions. The 16K and 256K runs
-also verify exact needle recall (`VIOLET-783154`) and exact input length.
+The Seppia rows come from checked-in [`harness/measure.py`](harness/measure.py) streaming runs.
+The long-context checks confirmed needle recall (`VIOLET-783154`) and input length within 128 tokens
+of the target. The other rows are reported configurations; quantization and speculation differ.
 
 **Test box:** modded RTX 2080 Ti 22 GB (`sm_75`, 68 SMs), Windows 11, CUDA 13.4 runtime.
 **Model:** `Qwen4-35B-A3B-UD-IQ4_XS` + `Qwen4-35B-A3B-engram-Q8_0` PLE.
 
-| Engine | Short median | 16K decode | 256K prefill | 256K decode | 256K VRAM |
+| Engine | Short median | 16K decode | 256K time to first text | 256K decode | 256K VRAM |
 |---|---:|---:|---:|---:|---:|
 | llama.cpp (Q4, no spec) | 44.2 tok/s | — | — | — | > 22 GB (spills) |
 | nInfer (Q8_0 + DFlash2 + rk4v4) | 133.24 tok/s | 91.47 tok/s | 719.2 s | 60.56 tok/s | ~20.5 GiB |
@@ -68,25 +67,26 @@ Final shipped-binary detail:
 | Hash table explanation | 130.34 / 146.02 tok/s | 0.17–0.40 s | 192 tokens, two repeats |
 | LRU cache in Python | 140.61 / 139.69 tok/s | 0.17 s | 192 tokens, two repeats |
 | Travel story | 85.60 / 87.15 tok/s | 0.16 s | 192 tokens, two repeats |
-| 16K needle recall | 91.96 tok/s | 9.58 s prefill | exact recall |
-| 256K needle recall | 54.08 tok/s | 177.9 s prefill (1,467 tok/s) | exact recall, 2.55 GiB free |
+| 16K needle recall | 91.96 tok/s | 9.58 s to first text | exact recall |
+| 256K needle recall | 54.08 tok/s | 177.9 s to first text | exact recall, 2.55 GiB free |
 
-Short-context median **135.02 tok/s**, peak **146.02 tok/s**. That is **3.05× llama.cpp** and
-**+1.3 % over nInfer** while keeping a 256K context resident.
+Short-context median **135.02 tok/s**; fastest of those six short trials **146.02 tok/s**.
+Short results are separate from the approximately 256K run below.
 
-### Why 10,000 tok/s single-stream is not a thing on this card
+### What these results do—and do not—show
 
-IQ4_XS Qwen4-35B-A3B activates roughly 3B parameters per forward pass — about **1.8 GB read per
-token step**. GDDR6 on a 2080 Ti delivers **616 GB/s**. At 100 % memory efficiency that is
-**~340 forward passes/s**. With 3–4× speculative acceptance the theoretical single-stream roofline
-is **~250–350 tok/s**. 10,000 tok/s would need **>15 TB/s** of memory bandwidth — more than a single
-B200. At 135–146 tok/s streamed, this port is already running near the silicon roofline of Turing,
-not near a software limit.
+The checked-in runs measured streamed decode, not a hardware ceiling. NVIDIA lists
+[616 GB/s peak memory bandwidth](https://www.nvidia.com/content/nvidiaGDC/zz/en_ZZ/geforce/graphics-cards/rtx-2080-ti.html)
+for the reference RTX 2080 Ti. We did not measure sustained DRAM bandwidth or bytes transferred per
+verification round on this modified card. Parameter count and quantization alone cannot establish
+either quantity. See [measurement notes](docs/BENCHMARKS.md#interpreting-throughput) for the difference
+between a bandwidth estimate and measured throughput.
 
-The 256K decode number is lower on purpose: DFlash2 uses a 2,048-token sliding draft ring, so a
-needle at token 20 is 260K tokens behind the drafter. Acceptance falls to ~1.15 tokens/round. For
-256K needle-in-haystack workloads, Strata MTP-3 (87.54 tok/s) is the specialist; for everything else
-— chat, code, 16K, long continuations — Seppia is faster.
+In this logged set, Seppia's short median was **135.02 tok/s** across six runs. At roughly 256K,
+it recorded **54.08 tok/s streamed decode** after **177.95 s to first text** (one request).
+The comparison table reports **87.54 tok/s** for Strata MTP-3 on that particular workload;
+different quantization and engine settings make this a comparison of configurations, not a
+general ranking. The checked-in Seppia client log does not establish why speculation slowed.
 
 ---
 
@@ -270,7 +270,7 @@ patches/                 0001-turing-sm75.patch (Seppia) + strata-sm75-gdn.patch
 docs/
   TURING_PORT.md         per-file technical rationale
   BUILDING.md            Windows/Linux build, compiler traps
-  BENCHMARKS.md          full tables, methodology, roofline math
+  BENCHMARKS.md          full tables, methodology, measurement limits
   TUNING.md              VRAM cliff, MoE cache, prefill, drafter settings
   CONVERSATION_LOG.md    chronological engineering log (what we tried, what broke)
   TURING-VALIDATION.md   reproducibility checklist and preview-vs-main verification

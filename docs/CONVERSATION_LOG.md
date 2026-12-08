@@ -334,24 +334,20 @@ Why FP8 does not help on Turing: `sm_75` has no hardware FP8 Tensor Cores (`sm_8
 native INT8 (`mma.m8n8k16.s8` + `dp4a`) and FP16 (`mma.m16n8k8.f16`) Tensor Cores, which deliver full
 Turing Tensor throughput without FP8 emulation overhead.
 
-Why DFlash2 and MTP differ at 256K: DFlash2 uses a 2,048-token sliding ring, so on long-range needle
-retrieval its acceptance drops to ~1.15/round (54.1 tok/s). Normal 14K–256K coding/continuation stays
-high (**129.2 tok/s measured at 14K code**). Strata MTP-3 attends across the entire 256K KV cache,
-making it the specialist winner for 256K needle-in-haystack recall (**87.5 tok/s**).
+At roughly 256K, the logged Seppia run measured **54.08 tok/s streamed decode** with the test
+needle recalled. The comparison records report **87.54 tok/s** for Strata MTP-3 on this specific
+workload. The engine configurations differ. These logs do not establish how much of the difference
+comes from DFlash2's draft window, accepted tokens per round, or KV traffic.
 
 ---
 
-## The roofline, one last time
+## Hardware limits: not measured
 
-Even with IQ4_XS MoE (~3B active params ≈ ~1.8 GB read per forward pass), GDDR6 on a 2080 Ti is
-**616 GB/s**. Reading 1.8 GB at 100 % memory efficiency caps a single forward pass at **~340
-steps/s**. Even with 3–4× speculative acceptance, the theoretical roofline is **~250–350 tok/s**.
-10,000 tok/s single-stream would require **>15 TB/s** memory bandwidth, beyond even a single B200.
-
-At **135–146 tok/s streamed** (186.7 tok/s in one graphless short-context run) and **3× llama.cpp**,
-this port is already running near the physical silicon roofline of Turing. There is no software
-switch left that doubles it; the remaining wins are in acceptance rate and KV bandwidth, not in
-instruction selection.
+An early bandwidth estimate was not a measured Turing ceiling. The **616 GB/s** reference
+specification does not tell us how many bytes the implementation moves per round or the cost of
+drafting and verification. The logged rates do not demonstrate that the port is near a silicon
+limit or that no meaningful software gains remain. See
+[the benchmark interpretation](BENCHMARKS.md#interpreting-throughput).
 
 ---
 

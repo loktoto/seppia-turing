@@ -3,7 +3,7 @@
 All results were produced on the same machine with [`harness/measure.py`](../harness/measure.py):
 OpenAI-compatible streaming completions, `temperature=0`, `enable_thinking=false`, real generated
 text, exact token counts from the server's `usage` block. Long-context runs additionally verify
-exact needle recall (`VIOLET-783154`) and `abs(prompt_tokens - target) < 128`.
+needle recall (`VIOLET-783154`) and `abs(prompt_tokens - target) < 128`.
 
 ## Machine
 
@@ -17,11 +17,12 @@ exact needle recall (`VIOLET-783154`) and `abs(prompt_tokens - target) < 128`.
 
 ## Head-to-head
 
-Same prompts, same harness, same model family. "Short" is the median of three tasks (hash table
-explanation, LRU cache implementation, travel story), each 192 output tokens, repeated twice for
-Seppia. 256K is a needle-in-haystack prompt with 260,976 input tokens and 128 output tokens.
+The checked-in Seppia short result is the median of six trials: three prompts, each repeated twice,
+192 output tokens per trial. Its roughly 256K row is one request with 260,976 input tokens and
+128 output tokens. The other rows retain the reported engine configurations. Different weight or
+KV quantization and speculative decoding settings mean this is not an isolated engine comparison.
 
-| Engine | Short median | 16K decode | 256K prefill | 256K decode | 256K VRAM |
+| Engine | Short median | 16K decode | 256K time to first text | 256K decode | 256K VRAM |
 |---|---:|---:|---:|---:|---:|
 | llama.cpp (Q4, no spec) | 44.22 tok/s | — | — | — | > 22 GB (spills) |
 | nInfer (Q8_0 + DFlash2 + rk4v4) | 133.24 tok/s | 91.47 tok/s | 719.2 s | 60.56 tok/s | ~20.5 GiB |
@@ -33,11 +34,9 @@ Notes:
 
 - The Strata 16K range covers the hybrid and MTP variants we measured (`71.53`, `72.95`, `82.00`).
   The exact drafter changes the result; the short and 256K columns are the final configs.
-- nInfer's 256K prefill is the outlier: 719 s versus 162–190 s for the Strata variants and 178 s for
-  Seppia. Its 256K decode is still strong at 60.56 tok/s.
-- Seppia's 256K decode is lower because DFlash2's draft ring is 2,048 tokens. The drafter cannot see
-  a needle 260K tokens back, so acceptance drops to ~1.15 tokens/round. Strata MTP-3 attends across
-  the full KV cache and wins this specific workload at 87.54 tok/s.
+- The table reports 87.54 tok/s for Strata MTP-3 versus Seppia's 54.08 tok/s on this particular long-context workload.
+- The Seppia JSON verifies the observed decode rate and recall but does not record draft acceptance,
+  GPU DRAM traffic, or a controlled test of why throughput changes with context.
 
 ## Shipped binary — full detail
 
@@ -56,15 +55,15 @@ From `results/20261208-065709-seppia-sm75-shipped-short.json`,
 | Travel story | 1 | 85.60 tok/s | 0.164 s | 2.40 s |
 | Travel story | 2 | 87.15 tok/s | 0.163 s | 2.36 s |
 
-**Median 135.02 tok/s.** The travel story is slower because it generates more tokens outside the
-speculative drafter's easy path; it is still 1.9× llama.cpp.
+**Median 135.02 tok/s (six trials).** The travel-story trials were slower than the coding/explanation
+trials; the client measurement does not establish the cause.
 
 ### 16K needle
 
 | Metric | Value |
 |---|---:|
 | Prompt tokens | 15,975 |
-| Prefill | 9.582 s (1,667 tok/s) |
+| Time to first text | 9.582 s |
 | Decode | 91.96 tok/s |
 | Total | 10.96 s |
 | Recall | ✅ `VIOLET-783154` |
@@ -75,9 +74,10 @@ speculative drafter's easy path; it is still 1.9× llama.cpp.
 | Metric | Value |
 |---|---:|
 | Prompt tokens | 260,976 |
-| Prefill | 177.948 s (1,467 tok/s) |
-| Decode | 54.08 tok/s |
-| Total | 180.30 s |
+| Time to first text | 177.948 s |
+| Streamed decode | 54.08 tok/s |
+| Total request time | 180.30 s |
+| End-to-end output rate (includes wait for first text) | 0.71 tok/s |
 | Recall | ✅ `VIOLET-783154` |
 | Length check | ✅ |
 | VRAM | 19.68 GiB used, 2.55 GiB free |
@@ -100,31 +100,30 @@ A few runs are deliberately not in the table because they were diagnostics, not 
 `--no-cuda-graphs` hit 186.7 tok/s short-context once but lost at 256K; `draft=int8` hit the WDDM
 cliff and dropped to 76.6 tok/s; `moe-cache off` produced 40.10 tok/s at 256K with no headroom.
 
-## Roofline math
+## Interpreting throughput
 
-Qwen4-35B-A3B activates ~3B parameters per token. At IQ4_XS (~4.25 bits/weight plus scales), that is
-roughly **1.8 GB read per forward pass**.
+[Reference NVIDIA RTX 2080 Ti specifications](https://www.nvidia.com/content/nvidiaGDC/zz/en_ZZ/geforce/graphics-cards/rtx-2080-ti.html)
+list 616 GB/s theoretical peak memory bandwidth. The benchmark did not measure sustained memory
+bandwidth or actual DRAM bytes per verification round. Active parameters multiplied by nominal
+quantization size is not a DRAM-traffic measurement: cache hits, quantization metadata, routing,
+attention/KV, host offload and draft work affect both traffic and latency.
 
-```
-616 GB/s / 1.8 GB = 342 forward passes/s
-```
+As a dimensional check only, assuming **1.8 GB per round** and the full **616 GB/s** gives
+about **342 rounds/s** for that traffic alone. If a round emits 3–4 tokens on average and takes
+the same time under speculation, those assumptions imply **about 1,027–1,369 tok/s** with zero other
+cost. Speculative verification does not in general have the same cost as a non-speculative step:
+use the number of committed output tokens divided by the complete round time, including draft
+and verification. See [Fast Inference from Transformers via Speculative Decoding](https://proceedings.mlr.press/v202/leviathan23a.html).
+This illustration is not an estimated operating speed or a measured roofline. The current logs
+do not establish a hardware ceiling, required bandwidth for a target speed, or how much software
+headroom remains.
 
-With speculative decoding accepting 3–4 tokens per forward pass, the single-stream ceiling is:
-
-```
-342 × (3..4) ≈ 1,000..1,400 tokens/s  (ideal, zero overhead)
-```
-
-Real kernels do not hit 100 % memory efficiency. Attention, routing, normalization, and the drafter
-all add reads and latency. A realistic ceiling is **250–350 tok/s**. The shipped binary's
-135–146 tok/s short-context result is **~40–58 % of that ceiling**, and 3× llama.cpp. Reaching
-10,000 tok/s single-stream would require >15 TB/s of memory bandwidth — beyond a single B200, let
-alone a 2080 Ti.
-
-The 256K number is lower for two reasons: the KV cache read is larger, and DFlash2's 2,048-token
-ring cannot draft across the full context. The 54.08 tok/s figure is the price of exact 256K recall
-with that drafter; Strata MTP-3 is faster on this one workload because it attends across the full KV
-cache.
+The checked-in client traces report streamed decode and time to first nonempty text.
+For the two long Seppia runs, `server_timings` is null: time to first text includes prefill
+and other latency and cannot be used as an isolated prefill-kernel throughput measurement.
+The logs do not expose draft acceptance counts, per-round verifier time or KV traffic. A wider
+context or draft-window limitation is plausible, but proving its effect requires a controlled
+sweep at fixed model, quantization, prompt, settings and hardware, with those metrics logged.
 
 ## Reproducing
 
