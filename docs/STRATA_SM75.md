@@ -57,10 +57,12 @@ is an XOR-swizzled 64 KiB KKT tile. Both keep the fast path instead of falling b
 
 The Strata results in the comparison table come from this build:
 
-| Config | Short | 256K prefill | 256K decode |
+| Config | Short | 256K time to first text | 256K decode |
 |---|---:|---:|---:|
 | Strata MTP-3 | 111.28 tok/s | 190.4 s | 87.54 tok/s |
 | Strata Hybrid | 112.29 tok/s | 162.8 s | 76.54 tok/s |
 
-Strata wins the 256K needle-in-haystack decode because MTP-3 attends across the full KV cache.
-Seppia wins short/16K because its SealKV + DFlash2 + Suffix stack has higher acceptance there.
+In the logged roughly 256K needle workload, Strata MTP-3 streamed at 87.54 tok/s and Seppia
+streamed at 54.08 tok/s. Each long-context figure is from one request. These are results for the
+recorded configurations, not an isolated test of attention or speculative acceptance. The
+[harness notes](BENCHMARKS.md#interpreting-throughput) explain the limits of this comparison.
