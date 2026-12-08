@@ -9,6 +9,7 @@
 | If you want to… | Go to… |
 | --- | --- |
 | Review the experimental Turing code | [Turing preview branch](https://github.com/loktoto/seppia-turing/tree/preview/sm75-turing) (older upstream base; not build-verified) |
+| Fork the preview and reproduce measurements | [Fork, build and benchmark guide](docs/TURING-VALIDATION.md) |
 | Use upstream Seppia on a supported GPU | [Upstream README and setup](https://github.com/sfumato-ai/seppia#readme) |
 | See stable upstream packages | [Upstream releases](https://github.com/sfumato-ai/seppia/releases) |
 | Review the engine structure | [Design notes](DESIGN.md) |
