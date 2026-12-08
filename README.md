@@ -38,6 +38,8 @@ See [the port](docs/TURING_PORT.md), [patch](patches/0001-turing-sm75.patch), an
 | Approx. 16K (15,975 input tokens) | **91.96 tok/s** | 9.58 s | 1 |
 | Approx. 256K (260,976 input tokens) | **54.08 tok/s** | 177.95 s | 1 |
 
+![Measured decode: short 135.02, 16K 91.96, approximately 256K 54.08 tok/s](docs/assets/turing-measurements.svg)
+
 The short peak was 146.02 tok/s. At approximately 256K, the recorded total request time was 180.30 s for 128 output tokens (0.71 output tok/s including the wait). Both long runs recalled the synthetic needle. The reported VRAM use was 19.68 GiB at the 256K configuration; client JSON does not independently measure this VRAM figure.
 
 ### Comparison of recorded configurations
@@ -56,7 +58,7 @@ Rates in tok/s. These are configurations with different quantization, drafters a
 
 ## Quick start
 
-### 1. Build
+### Build
 
 Requirements: Git, CMake 3.28+, Ninja, compatible C++20 compiler and CUDA toolkit with sm_75 support; a compatible NVIDIA driver. Windows users should use the Visual Studio x64 C++ build environment.
 
@@ -69,7 +71,7 @@ cmake --build --preset sm75 --parallel 2
 
 Alternatively use [Windows build wrapper](scripts/build-seppia-turing.cmd) or [Linux build wrapper](scripts/build-seppia-turing.sh). The historical Windows build linked seppia.exe, passed doctor and produced a coherent smoke completion. Linux runtime is not independently certified here. The inherited upstream release workflow builds 86/89/120 rather than sm_75; build this fork from source.
 
-### 2. Run locally
+### Run locally
 
 Acquire compatible model, PLE and draft files from authorized providers. Use the actual executable and checkpoint locations. The optional Python [harness](harness/README.md) supplies environment variables and the measured launch profile.
 
@@ -80,7 +82,7 @@ python harness/local.py status
 
 The local UI is at http://127.0.0.1:8090 and the OpenAI-compatible API at http://127.0.0.1:8090/v1. Keep the server bound to loopback. The 22 GB profile is **not** suitable as-is for a stock 11 GB RTX 2080 Ti.
 
-### 3. Reproduce the benchmark
+### Reproduce the benchmark
 
 With the server running and tokenizer configured per the harness guide:
 
