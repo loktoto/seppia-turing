@@ -2,7 +2,7 @@
 
 [Seppia Turing](../README.md) is an independent **source-available** fork of [Sfumato AI's Seppia](https://github.com/sfumato-ai/seppia).
 
-> **Status (`main`).** The `main` branch is the build that was compiled and benchmarked on the target card. `seppia.exe` (v0.5.0, `sm_75`) was built cleanly with the `sm75` preset, `seppia doctor` reports `RTX 2080 Ti / sm_75 / 68 SMs / 22.00 GiB / CUDA 13.4`, and the harness measured **135.02 tok/s short, 91.96 tok/s at 16K, 54.08 tok/s at 256K** with exact `VIOLET-783154` recall. Raw reports are in [`results/`](../results/). The `preview/sm75-turing` branch is an earlier, separate snapshot; the table below distinguishes the two.
+> **Status (`main`).** The `main` branch is the build that was compiled and benchmarked on the target card. `seppia.exe` (v0.5.0, `sm_75`) was built cleanly with the `sm75` preset, `seppia doctor` reports `RTX 2080 Ti / sm_75 / 68 SMs / 22.00 GiB / CUDA 13.4`, a live 4096-context smoke completion returned coherent Python code, and the harness measured **135.02 tok/s short, 91.96 tok/s at 16K, 54.08 tok/s at 256K** with exact `VIOLET-783154` recall. Raw reports are in [`results/`](../results/). The `preview/sm75-turing` branch is an earlier, separate snapshot; the table below distinguishes the two.
 
 | Branch / artifact | What is verified |
 | --- | --- |

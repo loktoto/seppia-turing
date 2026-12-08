@@ -179,6 +179,19 @@ cmake --build build\sm75 -j -- -k 0
 
 The binary lands at `build\sm75\seppia.exe`.
 
+### Verified from this tree
+
+We rebuilt `main` from a clean checkout on the target card:
+
+- `scripts\build-seppia-turing.cmd` configured and built the `sm75` preset; `seppia.exe` linked.
+- `seppia doctor` reports `seppia v0.5.0`, `RTX 2080 Ti / sm_75 / 68 SMs / 22.00 GiB`,
+  runtime `13040`, driver `13040`.
+- A live 4096-context smoke completion returned correct, coherent Python code
+  (40 prompt tokens, 64 completion tokens).
+
+The benchmark numbers in this README are from the same tree and the same card; the raw reports are
+in [`results/`](results/).
+
 ### Linux
 
 ```bash
