@@ -1384,14 +1384,13 @@ gemv_mma_q5q6_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
                     (2 * t + 1 < M) ? __ldg(q8_ds + (2 * t + 1) * nblocks + blk_base + sb).x : 0.0f;
 #pragma unroll
                 for (int p = 0; p < 2; ++p) {
-                    const uint32_t a_op[4] = {sm.q.w[rg][sb * 8 + p * 4 + t],
-                                              sm.q.w[rg + 8][sb * 8 + p * 4 + t], 0u, 0u};
                     const uint32_t bx =
                         (rg < M) ? static_cast<uint32_t>(__ldg(
                                        q8_qs + (rg * nblocks + blk_base + sb) * 8 + p * 4 + t))
                                  : 0u;
                     int32_t d_int[4] = {0, 0, 0, 0};
-                    mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+                    mma_m16n8k16_s8(d_int, sm.q.w[rg][sb * 8 + p * 4 + t],
+                                    sm.q.w[rg + 8][sb * 8 + p * 4 + t], bx);
                     const float ds_a = sm.q.ds.q6[rg][2 * sb + p];
                     const float ds_b = sm.q.ds.q6[rg + 8][2 * sb + p];
                     acc[0] = fmaf(ds_a * xd0, static_cast<float>(d_int[0]), acc[0]);
@@ -1426,6 +1425,54 @@ gemv_mma_q5q6_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
     }
 }
 
+__device__ __forceinline__ uint4 gemv_ld_cg_u4_sm75(const void* ptr) {
+    uint4 r;
+    asm("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+        : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+        : "l"(ptr));
+    return r;
+}
+
+__device__ __forceinline__ uint4 gemv_ld_slice16_sm75(std::uintptr_t addr, int total_bytes,
+                                                      int vec_idx, uint8_t& slack_out) {
+    const int slack = static_cast<int>(addr & 15u);
+    const auto* aligned = reinterpret_cast<const uint8_t*>(addr & ~std::uintptr_t(15u));
+    const int rem = slack + total_bytes - vec_idx * 16;
+    const int sz = (rem >= 16) ? 16 : (rem > 0 ? rem : 0);
+    slack_out = static_cast<uint8_t>(slack);
+    if (sz == 16) return gemv_ld_cg_u4_sm75(aligned + vec_idx * 16);
+    if (sz <= 0) return make_uint4(0u, 0u, 0u, 0u);
+    const uint8_t* s = aligned + vec_idx * 16;
+    uint32_t w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+    if (sz >= 4) {
+        w0 = *reinterpret_cast<const uint32_t*>(s);
+    } else {
+        if (sz >= 2) w0 = *reinterpret_cast<const uint16_t*>(s);
+        if (sz & 1) w0 |= static_cast<uint32_t>(s[sz - 1]) << ((sz - 1) * 8);
+        return make_uint4(w0, 0u, 0u, 0u);
+    }
+    if (sz >= 8) {
+        w1 = *reinterpret_cast<const uint32_t*>(s + 4);
+    } else {
+        const int r = sz - 4;
+        if (r >= 2) w1 = *reinterpret_cast<const uint16_t*>(s + 4);
+        if (r & 1) w1 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+        return make_uint4(w0, w1, 0u, 0u);
+    }
+    if (sz >= 12) {
+        w2 = *reinterpret_cast<const uint32_t*>(s + 8);
+    } else {
+        const int r = sz - 8;
+        if (r >= 2) w2 = *reinterpret_cast<const uint16_t*>(s + 8);
+        if (r & 1) w2 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+        return make_uint4(w0, w1, w2, 0u);
+    }
+    const int r = sz - 12;
+    if (r >= 2) w3 = *reinterpret_cast<const uint16_t*>(s + 12);
+    if (r & 1) w3 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+    return make_uint4(w0, w1, w2, w3);
+}
+
 template <int M, int ChunksPerStep, class Epi, bool Gather, l2::Evict Evict>
 __global__ void __launch_bounds__(ChunksPerStep * 128, (ChunksPerStep == 2) ? 4 : 8)
 gemv_mma_q5k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
@@ -1436,8 +1483,13 @@ gemv_mma_q5k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
     constexpr int k_u4_row = ChunksPerStep * 11;
     // Odd uint4 stride (11->44 u32 = 12 mod 32; 23->92 u32 = 28 mod 32) avoids SMEM bank conflicts.
     constexpr int k_stride = (ChunksPerStep == 1) ? 11 : 23;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    constexpr int k_stages = 1;
+#else
+    constexpr int k_stages = 2;
+#endif
     union Smem {
-        uint4 raw[2][16][k_stride];
+        uint4 raw[k_stages][16][k_stride];
         float red[k_warps][M][17];
     };
     __shared__ Smem sm;
@@ -1490,11 +1542,36 @@ gemv_mma_q5k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
         cp_async_commit();
     };
 
-    if (nsteps > 0) issue_stage(0, 0);
     float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const int cip = (ChunksPerStep == 2) ? (warp >> 2) : 0;
     const int lw = warp & 3;
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    for (int step = 0; step < nsteps; ++step) {
+        const std::size_t off = static_cast<std::size_t>(step) * step_bytes;
+        if constexpr (ChunksPerStep == 2) {
+            if (lane < k_u4_row) {
+                const uint4 va = gemv_ld_cg_u4_sm75(ptr_a + off);
+                const uint4 vb = gemv_ld_cg_u4_sm75(ptr_b + off);
+                sm.raw[0][r_a][lane] = va;
+                sm.raw[0][r_b][lane] = vb;
+            }
+        } else {
+            const uint4 va = gemv_ld_cg_u4_sm75(ptr_a + off);
+            uint4 vb = make_uint4(0u, 0u, 0u, 0u);
+            if (lane < 12) vb = gemv_ld_cg_u4_sm75(ptr_b + off);
+            sm.raw[0][r_a][o_a] = va;
+            if (lane < 12) sm.raw[0][r_b][o_b] = vb;
+        }
+        __syncthreads();
+        const auto* ra = reinterpret_cast<const uint32_t*>(&sm.raw[0][rg][cip * 11]);
+        const auto* rb = reinterpret_cast<const uint32_t*>(&sm.raw[0][rg + 8][cip * 11]);
+        mma_q5k_smem_block<M>(ra, rb, lw, rg, t, nblocks, (step * ChunksPerStep + cip) << 3, q8_qs,
+                              q8_ds, acc);
+        if (step + 1 < nsteps) __syncthreads();
+    }
+#else
+    if (nsteps > 0) issue_stage(0, 0);
     for (int step = 0; step < nsteps; ++step) {
         const int st = step & 1;
         if (step + 1 < nsteps) {
@@ -1511,6 +1588,7 @@ gemv_mma_q5k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
                               q8_ds, acc);
         if (step + 2 < nsteps) __syncthreads();
     }
+#endif
 
     const float sum = mma_cpasync_reduce_row<M, k_warps>(sm.red, acc, tid, warp, rg, t, r0, w.rows);
     const int pm = tid >> 4;
@@ -1530,10 +1608,15 @@ gemv_mma_q6k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
     constexpr int k_u4_row = (k_step_bytes + 14 + 15) / 16;
     // Stride 15 (60 u32 = 28 mod 32) or 29 (116 u32 = 20 mod 32) avoids bank conflicts across rg=0..7.
     constexpr int k_stride = k_u4_row + 1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    constexpr int k_stages = 1;
+#else
+    constexpr int k_stages = 2;
+#endif
     union Smem {
         struct {
-            uint4 raw[2][16][k_stride];
-            uint8_t off[2][16];
+            uint4 raw[k_stages][16][k_stride];
+            uint8_t off[k_stages][16];
         } q;
         float red[k_warps][M][17];
     };
@@ -1589,7 +1672,6 @@ gemv_mma_q6k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
         cp_async_commit();
     };
 
-    if (nsteps > 0) issue_stage(0, 0);
     float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const int cip = (ChunksPerStep == 2) ? (warp >> 2) : 0;
     const int lw = warp & 3;
@@ -1598,6 +1680,30 @@ gemv_mma_q6k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
 
     auto load_xd = [&](int mi, int blk) { return __ldg(q8_ds + mi * nblocks + blk).x; };
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    for (int step = 0; step < nsteps; ++step) {
+        const std::size_t step_off = static_cast<std::size_t>(step) * k_step_bytes;
+        uint8_t off_a = 0u, off_b = 0u;
+        const uint4 va = gemv_ld_slice16_sm75(base_a + step_off, k_step_bytes, o_a, off_a);
+        uint4 vb = make_uint4(0u, 0u, 0u, 0u);
+        if (has_b) vb = gemv_ld_slice16_sm75(base_b + step_off, k_step_bytes, o_b, off_b);
+        sm.q.raw[0][r_a][o_a] = va;
+        if (o_a == 0) sm.q.off[0][r_a] = off_a;
+        if (has_b) {
+            sm.q.raw[0][r_b][o_b] = vb;
+            if (o_b == 0) sm.q.off[0][r_b] = off_b;
+        }
+        __syncthreads();
+        const uint8_t* pa = reinterpret_cast<const uint8_t*>(sm.q.raw[0][rg]) + sm.q.off[0][rg] +
+                            cip * sizeof(BlockQ6_K);
+        const uint8_t* pb = reinterpret_cast<const uint8_t*>(sm.q.raw[0][rg + 8]) +
+                            sm.q.off[0][rg + 8] + cip * sizeof(BlockQ6_K);
+        const int blk_base = (step * ChunksPerStep + cip) << 3;
+        mma_q6k_smem_block<M>(pa, pb, half, q, rg, t, nblocks, blk_base, q8_qs, load_xd, acc);
+        if (step + 1 < nsteps) __syncthreads();
+    }
+#else
+    if (nsteps > 0) issue_stage(0, 0);
     for (int step = 0; step < nsteps; ++step) {
         const int st = step & 1;
         if (step + 1 < nsteps) {
@@ -1616,6 +1722,7 @@ gemv_mma_q6k_cpasync_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
         mma_q6k_smem_block<M>(pa, pb, half, q, rg, t, nblocks, blk_base, q8_qs, load_xd, acc);
         if (step + 2 < nsteps) __syncthreads();
     }
+#endif
 
     const float sum = mma_cpasync_reduce_row<M, k_warps>(sm.red, acc, tid, warp, rg, t, r0, w.rows);
     const int pm = tid >> 4;
@@ -1721,7 +1828,11 @@ __device__ __forceinline__ void mma_q8_split_reduce(
 }
 
 template <int M, int SplitK, class Epi, bool Gather, l2::Evict Evict>
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+__global__ void __launch_bounds__(128, 6)
+#else
 __global__ void __launch_bounds__(128, 8)
+#endif
 gemv_mma_q8_split_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
                          const float2* __restrict__ q8_ds, float* __restrict__ split_partial,
                          uint32_t* __restrict__ split_done, uint32_t zero_opaque, Epi epi) {
@@ -2691,7 +2802,11 @@ __device__ __forceinline__ void silu_q8_tile16_epilogue(
 }
 
 template <int M, l2::Evict Evict>
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+__global__ void __launch_bounds__(128, 6)
+#else
 __global__ void __launch_bounds__(128, 8)
+#endif
 gemv_silu_q8_mma_16_kernel(weights::Dense w, const int32_t* __restrict__ q8_qs,
                            const float2* __restrict__ q8_ds, float* __restrict__ split_partial,
                            uint32_t* __restrict__ split_done, uint16_t* __restrict__ silu_bf16_out,
@@ -3041,9 +3156,14 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
     constexpr int k_groups = 4;
     constexpr int k_grp_bytes = 16 * static_cast<int>(sizeof(BlockQ6_K));
     constexpr int k_u4 = (k_grp_bytes + 14 + 15) / 16;
-    __shared__ uint4 s_raw[2][k_u4];
-    __shared__ uint8_t s_off[2];
-    __shared__ float s_red[2][4][M][17];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    constexpr int k_stages = 1;
+#else
+    constexpr int k_stages = 2;
+#endif
+    __shared__ uint4 s_raw[k_stages][k_u4];
+    __shared__ uint8_t s_off[k_stages];
+    __shared__ float s_red[k_stages][4][M][17];
     __shared__ bool sm_is_last;
 
     const int tid = static_cast<int>(threadIdx.x);
@@ -3084,8 +3204,30 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
         cp_async_commit();
     };
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    uint4 reg0 = make_uint4(0u, 0u, 0u, 0u);
+    uint4 reg1 = make_uint4(0u, 0u, 0u, 0u);
+    uint8_t reg_off = 0u;
+    const bool has_o1 = (tid + 128) < k_u4;
+    auto load_grp_regs = [&](int g) {
+        const std::size_t byte_off =
+            (static_cast<std::size_t>(g) * group_dim + d0) * sizeof(BlockQ6_K);
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(w.data) + byte_off;
+        uint8_t dummy = 0u;
+        reg0 = gemv_ld_slice16_sm75(addr, k_grp_bytes, tid, reg_off);
+        if (has_o1) reg1 = gemv_ld_slice16_sm75(addr, k_grp_bytes, tid + 128, dummy);
+    };
+    auto store_grp_regs = [&]() {
+        s_raw[0][tid] = reg0;
+        if (tid == 0) s_off[0] = reg_off;
+        if (has_o1) s_raw[0][tid + 128] = reg1;
+    };
+    load_grp_regs(0);
+    store_grp_regs();
+#else
     issue_stage(0, 0);
     issue_stage(1, 1);
+#endif
 
     const int pm = tid >> 4;
     const int pr = tid & 15;
@@ -3094,6 +3236,11 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
 
 #pragma unroll
     for (int g = 0; g < k_groups; ++g) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        constexpr int st = 0;
+        __syncthreads();
+        if (g + 1 < k_groups) load_grp_regs(g + 1);
+#else
         const int st = g & 1;
         if (g < k_groups - 1) {
             cp_async_wait<1>();
@@ -3101,6 +3248,7 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
             cp_async_wait<0>();
         }
         __syncthreads();
+#endif
 
         const uint8_t* base = reinterpret_cast<const uint8_t*>(s_raw[st]) + s_off[st];
         const uint8_t* pa = base + rg * sizeof(BlockQ6_K);
@@ -3128,18 +3276,16 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
             const float dsb1 =
                 d_b * static_cast<float>(reinterpret_cast<const int8_t*>(pb + 192)[2 * sb + 1]);
             {
-                const uint32_t a_op[4] = {wa0, wb0, 0u, 0u};
                 int32_t d_int[4] = {0, 0, 0, 0};
-                mma_m16n8k32_s8(d_int, a_op, bx0, 0u);
+                mma_m16n8k16_s8(d_int, wa0, wb0, bx0);
                 acc[0] = fmaf(dsa0 * xd0, static_cast<float>(d_int[0]), acc[0]);
                 acc[1] = fmaf(dsa0 * xd1, static_cast<float>(d_int[1]), acc[1]);
                 acc[2] = fmaf(dsb0 * xd0, static_cast<float>(d_int[2]), acc[2]);
                 acc[3] = fmaf(dsb0 * xd1, static_cast<float>(d_int[3]), acc[3]);
             }
             {
-                const uint32_t a_op[4] = {wa1, wb1, 0u, 0u};
                 int32_t d_int[4] = {0, 0, 0, 0};
-                mma_m16n8k32_s8(d_int, a_op, bx1, 0u);
+                mma_m16n8k16_s8(d_int, wa1, wb1, bx1);
                 acc[0] = fmaf(dsa1 * xd0, static_cast<float>(d_int[0]), acc[0]);
                 acc[1] = fmaf(dsa1 * xd1, static_cast<float>(d_int[1]), acc[1]);
                 acc[2] = fmaf(dsb1 * xd0, static_cast<float>(d_int[2]), acc[2]);
@@ -3176,7 +3322,9 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
             s_red[st][warp][m1][rg + 8] = acc[3];
         }
         __syncthreads();
+#if !(defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
         if (g + 2 < k_groups) issue_stage(st, g + 2);
+#endif
         if (pm < M) {
             const float gd = s_red[st][0][pm][pr] + s_red[st][1][pm][pr] + s_red[st][2][pm][pr] +
                              s_red[st][3][pm][pr];
@@ -3185,6 +3333,9 @@ gemv_gated_mix_mma_q6k_16col_kernel(weights::Dense w, const int32_t* __restrict_
                 (static_cast<std::size_t>(pm) * k_groups + g) * group_dim + d;
             mix = fmaf(__bfloat162float(__ldg(xn + xn_off)), sig, mix);
         }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        if (g + 1 < k_groups) store_grp_regs();
+#endif
     }
 
     if (pm < M) {

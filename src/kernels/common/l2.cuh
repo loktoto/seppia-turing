@@ -74,7 +74,11 @@ __device__ __forceinline__ uint4 ld_stream(const void* ptr, uint64_t pol) {
     return r;
 #else
     (void)pol;
-    return __ldg(static_cast<const uint4*>(ptr));
+    uint4 r;
+    asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "l"(ptr));
+    return r;
 #endif
 }
 
@@ -94,7 +98,11 @@ __device__ __forceinline__ uint4 ld_stream_256b(const void* ptr, uint64_t pol) {
     return r;
 #else
     (void)pol;
-    return __ldg(static_cast<const uint4*>(ptr));
+    uint4 r;
+    asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "l"(ptr));
+    return r;
 #endif
 }
 
@@ -155,8 +163,8 @@ __device__ __forceinline__ uint4 ld_kv(const void* ptr, uint64_t pol) {
 
 template <Evict E>
 __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, uint64_t pol) {
-    const uint32_t dst = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    const uint32_t dst = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
     if constexpr (k_hinted<E>) {
         asm volatile("cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;"
                      :: "r"(dst), "l"(gmem), "l"(pol)
@@ -166,7 +174,11 @@ __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, uint64_
     }
 #else
     (void)pol;
-    *static_cast<uint4*>(smem) = *static_cast<const uint4*>(gmem);
+    uint4 r;
+    asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+                 : "l"(gmem));
+    *static_cast<uint4*>(smem) = r;
 #endif
 }
 
@@ -185,10 +197,29 @@ __device__ __forceinline__ void cp_async16(void* smem, const void* gmem, int src
                      : "memory");
     }
 #else
-    (void)pol;
-    auto* d = static_cast<uint8_t*>(smem);
+    if (src_bytes == 16) {
+        cp_async16<E>(smem, gmem, pol);
+        return;
+    }
     const auto* s = static_cast<const uint8_t*>(gmem);
-    for (int i = 0; i < 16; ++i) d[i] = (i < src_bytes) ? s[i] : 0u;
+    auto* d = static_cast<uint8_t*>(smem);
+    *static_cast<uint4*>(smem) = make_uint4(0, 0, 0, 0);
+    if (src_bytes & 8) {
+        *reinterpret_cast<uint2*>(d) = *reinterpret_cast<const uint2*>(s);
+        d += 8;
+        s += 8;
+    }
+    if (src_bytes & 4) {
+        *reinterpret_cast<uint32_t*>(d) = *reinterpret_cast<const uint32_t*>(s);
+        d += 4;
+        s += 4;
+    }
+    if (src_bytes & 2) {
+        *reinterpret_cast<uint16_t*>(d) = *reinterpret_cast<const uint16_t*>(s);
+        d += 2;
+        s += 2;
+    }
+    if (src_bytes & 1) *d = *s;
 #endif
 }
 

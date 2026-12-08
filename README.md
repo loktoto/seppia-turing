@@ -13,6 +13,8 @@ Bring native local LLM inference to NVIDIA Turing, with a measured long-context 
 
 [Quick start](#quick-start) · [Measured performance](#measured-performance) · [Benchmark method](docs/BENCHMARKS.md) · [Port internals](docs/TURING_PORT.md) · [Companion: Tela Turing](https://github.com/loktoto/tela-turing)
 
+**Round 2 preview:** [Windows RTX 2080 Ti measurements and opt-in profiles](docs/TURING-ROUND-2.md). The baseline below still describes the original profile.
+
 ## Why this fork exists
 
 The original engine's fast paths target Ampere and newer. Our Turing port brings native Tensor Core operations, memory-aware tiling and local serving to sm_75, while retaining the upstream engine and attribution.

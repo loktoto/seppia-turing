@@ -1,0 +1,13 @@
+{
+  "engine": "seppia",
+  "drafter": "hybrid",
+  "quant": "kv=seal2,draft=int4",
+  "embed_host": "on",
+  "kv_host_budget": "off",
+  "prefill": 1024,
+  "ctx": 262144,
+  "vram_budget": "20.8gb",
+  "min_confidence": 0,
+  "no_cuda_graphs": false,
+  "model_id": "qwen4-35b-a3b-ud-iq4_xs"
+}
