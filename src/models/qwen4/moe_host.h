@@ -38,6 +38,7 @@ constexpr std::size_t reserve_bytes(std::size_t non_expert_bytes, std::size_t kv
 
 Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
           std::size_t resident_bytes, std::size_t budget_bytes,
-          std::optional<std::size_t> host_request_bytes);
+          std::optional<std::size_t> host_request_bytes,
+          std::size_t max_pin_bytes = ~std::size_t{0});
 
 }  // namespace seppia::models::qwen4::moe_host

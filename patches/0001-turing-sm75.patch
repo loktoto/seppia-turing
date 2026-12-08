@@ -1,0 +1,1499 @@
+diff --git a/src/gpu/host/profile.cpp b/src/gpu/host/profile.cpp
+index 6073163..df4a630 100644
+--- a/src/gpu/host/profile.cpp
++++ b/src/gpu/host/profile.cpp
+@@ -21,8 +21,9 @@ constexpr std::size_t slide_bias_1024_bytes(const ModelConfig& model) noexcept {
+ }
+ 
+ bool matches_rtx_3090(const Facts& f) noexcept {
+-    return f.cc() == 86 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib &&
+-           f.sms >= 78 && f.sms <= 86;
++    return (f.cc() == 86 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib &&
++            f.sms >= 78 && f.sms <= 86) ||
++           (f.cc() == 75 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib);
+ }
+ 
+ bool matches_rtx_4090(const Facts& f) noexcept {
+diff --git a/src/kernels/attn/qsa_indexer.cu b/src/kernels/attn/qsa_indexer.cu
+index 8678401..7ebaf10 100644
+--- a/src/kernels/attn/qsa_indexer.cu
++++ b/src/kernels/attn/qsa_indexer.cu
+@@ -316,6 +316,15 @@ qsa_score_blocks_kernel(const uint16_t* __restrict__ q_idx, const uint8_t* __res
+     }
+ }
+ 
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++__device__ __forceinline__ uint32_t qsa_bf16x2_to_f16x2(uint32_t x) {
++    const float lo = fminf(fmaxf(__uint_as_float(x << 16), -65504.0f), 65504.0f);
++    const float hi = fminf(fmaxf(__uint_as_float(x & 0xffff0000u), -65504.0f), 65504.0f);
++    const __half2 h = __floats2half2_rn(lo, hi);
++    return *reinterpret_cast<const uint32_t*>(&h);
++}
++#endif
++
+ __device__ __forceinline__ void stage_qsa_q_head(uint16_t* dst, const uint16_t* __restrict__ q_idx,
+                                                  int m_base, int m, int q_heads, int h, int tid) {
+ #pragma unroll
+@@ -324,11 +333,21 @@ __device__ __forceinline__ void stage_qsa_q_head(uint16_t* dst, const uint16_t*
+         const int r = id >> 4;
+         const int c = id & 15;
+         const int mi = m_base + r;
+-        const int bytes = mi < m ? 16 : 0;
+         const int mi_safe = mi < m ? mi : (m - 1);
+         const uint16_t* const src =
+             q_idx + (static_cast<std::size_t>(mi_safe) * q_heads + h) * k_qsa_head_dim + c * 8;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++        uint4 v = make_uint4(0u, 0u, 0u, 0u);
++        if (mi < m) {
++            const uint4 raw = __ldg(reinterpret_cast<const uint4*>(src));
++            v = make_uint4(qsa_bf16x2_to_f16x2(raw.x), qsa_bf16x2_to_f16x2(raw.y),
++                           qsa_bf16x2_to_f16x2(raw.z), qsa_bf16x2_to_f16x2(raw.w));
++        }
++        *reinterpret_cast<uint4*>(dst + swizzle_chunk<k_score_tc_dch>(r, c)) = v;
++#else
++        const int bytes = mi < m ? 16 : 0;
+         cp_async16(dst + swizzle_chunk<k_score_tc_dch>(r, c), src, bytes);
++#endif
+     }
+     cp_async_commit();
+ }
+@@ -394,6 +413,18 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
+                 raw = __ldg(reinterpret_cast<const uint4*>(
+                     k_pool_fp8 + static_cast<std::size_t>(b) * k_qsa_head_dim + c * 16));
+             }
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++            *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
++                make_uint4(fp8x::e4m3x2_to_f16x2(raw.x & 0xFFFFu),
++                           fp8x::e4m3x2_to_f16x2(raw.x >> 16),
++                           fp8x::e4m3x2_to_f16x2(raw.y & 0xFFFFu),
++                           fp8x::e4m3x2_to_f16x2(raw.y >> 16));
++            *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c + 1)) =
++                make_uint4(fp8x::e4m3x2_to_f16x2(raw.z & 0xFFFFu),
++                           fp8x::e4m3x2_to_f16x2(raw.z >> 16),
++                           fp8x::e4m3x2_to_f16x2(raw.w & 0xFFFFu),
++                           fp8x::e4m3x2_to_f16x2(raw.w >> 16));
++#else
+             *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
+                 make_uint4(fp8x::e4m3x2_to_bf16x2(raw.x & 0xFFFFu),
+                            fp8x::e4m3x2_to_bf16x2(raw.x >> 16),
+@@ -404,6 +435,7 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
+                            fp8x::e4m3x2_to_bf16x2(raw.z >> 16),
+                            fp8x::e4m3x2_to_bf16x2(raw.w & 0xFFFFu),
+                            fp8x::e4m3x2_to_bf16x2(raw.w >> 16));
++#endif
+         }
+ 
+         float total[2][4] = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
+@@ -420,8 +452,13 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
+                     ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
+                                               warp * 16 + (lane & 7) + ((lane >> 4) << 3),
+                                               kk * 2 + ((lane >> 3) & 1)));
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++                    mma_m16n8k16_f16(dot[0], qa, kb[0], kb[1]);
++                    mma_m16n8k16_f16(dot[1], qa, kb[2], kb[3]);
++#else
+                     mma_m16n8k16_bf16(dot[0], qa, kb[0], kb[1]);
+                     mma_m16n8k16_bf16(dot[1], qa, kb[2], kb[3]);
++#endif
+                 }
+ #pragma unroll
+                 for (int nt = 0; nt < 2; ++nt) {
+@@ -448,8 +485,13 @@ qsa_score_blocks_tc_kernel(const uint16_t* __restrict__ q_idx,
+                     ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
+                                               warp * 16 + (lane & 7) + ((lane >> 4) << 3),
+                                               kk * 2 + ((lane >> 3) & 1)));
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++                    mma_m16n8k16_f16(dot[0], qa, kb[0], kb[1]);
++                    mma_m16n8k16_f16(dot[1], qa, kb[2], kb[3]);
++#else
+                     mma_m16n8k16_bf16(dot[0], qa, kb[0], kb[1]);
+                     mma_m16n8k16_bf16(dot[1], qa, kb[2], kb[3]);
++#endif
+                 }
+ #pragma unroll
+                 for (int nt = 0; nt < 2; ++nt) {
+@@ -490,11 +532,21 @@ __device__ __forceinline__ void stage_qsa_q_head_64(uint16_t* dst,
+         const int r = id >> 4;
+         const int c = id & 15;
+         const int mi = m_base + r;
+-        const int bytes = mi < m ? 16 : 0;
+         const int mi_safe = mi < m ? mi : (m - 1);
+         const uint16_t* const src =
+             q_idx + (static_cast<std::size_t>(mi_safe) * q_heads + h) * k_qsa_head_dim + c * 8;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++        uint4 v = make_uint4(0u, 0u, 0u, 0u);
++        if (mi < m) {
++            const uint4 raw = __ldg(reinterpret_cast<const uint4*>(src));
++            v = make_uint4(qsa_bf16x2_to_f16x2(raw.x), qsa_bf16x2_to_f16x2(raw.y),
++                           qsa_bf16x2_to_f16x2(raw.z), qsa_bf16x2_to_f16x2(raw.w));
++        }
++        *reinterpret_cast<uint4*>(dst + swizzle_chunk<k_score_tc_dch>(r, c)) = v;
++#else
++        const int bytes = mi < m ? 16 : 0;
+         cp_async16(dst + swizzle_chunk<k_score_tc_dch>(r, c), src, bytes);
++#endif
+     }
+     cp_async_commit();
+ }
+@@ -551,6 +603,18 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
+             raw = __ldg(reinterpret_cast<const uint4*>(
+                 k_pool_fp8 + static_cast<std::size_t>(b) * k_qsa_head_dim + c * 16));
+         }
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++        *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
++            make_uint4(fp8x::e4m3x2_to_f16x2(raw.x & 0xFFFFu),
++                       fp8x::e4m3x2_to_f16x2(raw.x >> 16),
++                       fp8x::e4m3x2_to_f16x2(raw.y & 0xFFFFu),
++                       fp8x::e4m3x2_to_f16x2(raw.y >> 16));
++        *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c + 1)) =
++            make_uint4(fp8x::e4m3x2_to_f16x2(raw.z & 0xFFFFu),
++                       fp8x::e4m3x2_to_f16x2(raw.z >> 16),
++                       fp8x::e4m3x2_to_f16x2(raw.w & 0xFFFFu),
++                       fp8x::e4m3x2_to_f16x2(raw.w >> 16));
++#else
+         *reinterpret_cast<uint4*>(s_k + swizzle_chunk<k_score_tc_dch>(r, 2 * c)) =
+             make_uint4(fp8x::e4m3x2_to_bf16x2(raw.x & 0xFFFFu),
+                        fp8x::e4m3x2_to_bf16x2(raw.x >> 16),
+@@ -561,6 +625,7 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
+                        fp8x::e4m3x2_to_bf16x2(raw.z >> 16),
+                        fp8x::e4m3x2_to_bf16x2(raw.w & 0xFFFFu),
+                        fp8x::e4m3x2_to_bf16x2(raw.w >> 16));
++#endif
+     }
+ 
+     cp_async_wait<0>();
+@@ -590,8 +655,13 @@ qsa_score_blocks_tc_prefill_kernel(const uint16_t* __restrict__ q_idx,
+                 ldmatrix_x4(kb, s_k + swizzle_chunk<k_score_tc_dch>(
+                                           wn * 32 + nt2 * 16 + (lane & 7) + ((lane >> 4) << 3),
+                                           kk * 2 + ((lane >> 3) & 1)));
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++                mma_m16n8k16_f16(dot[nt2 * 2 + 0], qa, kb[0], kb[1]);
++                mma_m16n8k16_f16(dot[nt2 * 2 + 1], qa, kb[2], kb[3]);
++#else
+                 mma_m16n8k16_bf16(dot[nt2 * 2 + 0], qa, kb[0], kb[1]);
+                 mma_m16n8k16_bf16(dot[nt2 * 2 + 1], qa, kb[2], kb[3]);
++#endif
+             }
+         }
+ #pragma unroll
+diff --git a/src/kernels/blas/blas.cpp b/src/kernels/blas/blas.cpp
+index 6270a43..daefac6 100644
+--- a/src/kernels/blas/blas.cpp
++++ b/src/kernels/blas/blas.cpp
+@@ -1,12 +1,14 @@
+ #include "kernels/blas/blas.h"
+ 
+ #include "core/cuda/check.h"
++#include "core/cuda/memory.h"
+ #include "core/host/check.h"
+ #include "core/host/perf.h"
+ 
+ #include <cublasLt.h>
+ #include <cuda_runtime.h>
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <stdexcept>
+ #include <string>
+@@ -14,6 +16,13 @@
+ #include <utility>
+ 
+ namespace seppia::kernels::blas {
++namespace sm75 {
++void bf16_to_f16_strided(const void* src, int64_t ld_src, void* dst, int rows, int cols,
++                         cudaStream_t stream);
++void f32_to_bf16_strided(const float* src, void* dst, int64_t ld_dst, int rows, int cols,
++                         cudaStream_t stream);
++}  // namespace sm75
++
+ namespace {
+ 
+ inline constexpr std::size_t k_max_cached_algos = 1024;
+@@ -28,10 +37,47 @@ void check(cublasStatus_t status, const char* what) {
+     }
+ }
+ 
++int device_cc(int device) {
++    thread_local int cache[16] = {};
++    if (device >= 0 && device < 16 && cache[device] != 0) return cache[device];
++    int major = 0;
++    int minor = 0;
++    CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
++    CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
++    const int cc = major * 10 + minor;
++    if (device >= 0 && device < 16) cache[device] = cc;
++    return cc;
++}
++
++struct Sm75Scratch {
++    static constexpr std::size_t k_slice_bytes = std::size_t{8} << 20;  // 8 MiB each for X, W, Y
++    cuda::DeviceBuffer buffer;
++    int dev = -1;
++    uint8_t* get(int device) {
++        if (!buffer || dev != device) {
++            buffer.reset();
++            buffer = cuda::DeviceBuffer(3 * k_slice_bytes);
++            dev = device;
++        }
++        return static_cast<uint8_t*>(buffer.data());
++    }
++};
++
++Sm75Scratch& sm75_scratch() {
++    static Sm75Scratch s;
++    return s;
++}
++
+ cublasLtHandle_t handle() {
+     struct SharedHandle {
+         cublasLtHandle_t value = nullptr;
+-        SharedHandle() { check(cublasLtCreate(&value), "cublasLtCreate"); }
++        SharedHandle() {
++            check(cublasLtCreate(&value), "cublasLtCreate");
++            int dev = 0;
++            if (cudaGetDevice(&dev) == cudaSuccess && device_cc(dev) < 80) {
++                sm75_scratch().get(dev);
++            }
++        }
+         ~SharedHandle() {
+             if (value != nullptr) cublasLtDestroy(value);
+         }
+@@ -66,18 +112,6 @@ struct Int8Pin {
+     bool valid = false;
+ };
+ 
+-int device_cc(int device) {
+-    thread_local int cache[16] = {};
+-    if (device >= 0 && device < 16 && cache[device] != 0) return cache[device];
+-    int major = 0;
+-    int minor = 0;
+-    CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+-    CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+-    const int cc = major * 10 + minor;
+-    if (device >= 0 && device < 16) cache[device] = cc;
+-    return cc;
+-}
+-
+ int64_t tile_grid_count(int m, int n, int tm, int tn) noexcept {
+     return static_cast<int64_t>((m + tm - 1) / tm) * static_cast<int64_t>((n + tn - 1) / tn);
+ }
+@@ -380,6 +414,67 @@ bool run_gemm(const Gemm& g, Stream stream) {
+ void bf16_gemm(const void* x, int ldx, const void* w, int ldw, void* y, int ldy, bool y_f32,
+                int m, int n, int k, void* workspace, std::size_t workspace_bytes, Stream stream,
+                gpu::PrefillGemmPath path, int sms) {
++    if (m == 0 || n == 0 || k == 0) return;
++    int device = 0;
++    CUDA_CHECK(cudaGetDevice(&device));
++    if (device_cc(device) < 80) {
++        uint8_t* base = sm75_scratch().get(device);
++        void* buf_x = base;
++        void* buf_w = base + Sm75Scratch::k_slice_bytes;
++        auto* buf_y = reinterpret_cast<float*>(base + 2 * Sm75Scratch::k_slice_bytes);
++        const int max_half = static_cast<int>(Sm75Scratch::k_slice_bytes / 2);
++        const int max_f32 = static_cast<int>(Sm75Scratch::k_slice_bytes / 4);
++        const int tm_cap = std::max(1, std::min(m, max_half / k));
++        const int tn_cap_w = std::max(1, std::min(n, max_half / k));
++        const int64_t s_ldx = ldx > 0 ? ldx : k;
++        const int64_t s_ldw = ldw > 0 ? ldw : k;
++        const int64_t s_ldy = ldy > 0 ? ldy : n;
++        for (int i0 = 0; i0 < m; i0 += tm_cap) {
++            const int tm = std::min(tm_cap, m - i0);
++            const int tn_cap =
++                y_f32 ? tn_cap_w : std::max(1, std::min(tn_cap_w, max_f32 / tm));
++            const auto* x_tile = static_cast<const uint16_t*>(x) + static_cast<int64_t>(i0) * s_ldx;
++            sm75::bf16_to_f16_strided(x_tile, s_ldx, buf_x, tm, k, stream);
++            for (int j0 = 0; j0 < n; j0 += tn_cap) {
++                const int tn = std::min(tn_cap, n - j0);
++                const auto* w_tile =
++                    static_cast<const uint16_t*>(w) + static_cast<int64_t>(j0) * s_ldw;
++                sm75::bf16_to_f16_strided(w_tile, s_ldw, buf_w, tn, k, stream);
++                void* y_dst =
++                    y_f32 ? static_cast<void*>(static_cast<float*>(y) +
++                                               static_cast<int64_t>(i0) * s_ldy + j0)
++                          : static_cast<void*>(buf_y);
++                const int64_t y_ld = y_f32 ? s_ldy : tn;
++                if (!run_gemm(Gemm{.w = buf_w,
++                                   .x = buf_x,
++                                   .y = y_dst,
++                                   .m = tm,
++                                   .n = tn,
++                                   .k = k,
++                                   .ab_type = CUDA_R_16F,
++                                   .cd_type = CUDA_R_32F,
++                                   .compute = CUBLAS_COMPUTE_32F,
++                                   .ldw = k,
++                                   .ldx = k,
++                                   .ldy = y_ld,
++                                   .workspace = workspace,
++                                   .workspace_bytes = workspace_bytes,
++                                   .gemm_path = gpu::PrefillGemmPath::heuristic,
++                                   .sms = sms},
++                              stream)) {
++                    throw std::runtime_error("blas::bf16_gemm(sm75): cuBLASLt has no FP16 algo for " +
++                                             std::to_string(tm) + " x " + std::to_string(tn) +
++                                             " x " + std::to_string(k));
++                }
++                if (!y_f32) {
++                    auto* out_tile = static_cast<uint16_t*>(y) +
++                                     static_cast<int64_t>(i0) * s_ldy + j0;
++                    sm75::f32_to_bf16_strided(buf_y, out_tile, s_ldy, tm, tn, stream);
++                }
++            }
++        }
++        return;
++    }
+     if (!run_gemm(Gemm{.w = w,
+                        .x = x,
+                        .y = y,
+diff --git a/src/kernels/common/convert.cuh b/src/kernels/common/convert.cuh
+index 35a76c5..0ca5723 100644
+--- a/src/kernels/common/convert.cuh
++++ b/src/kernels/common/convert.cuh
+@@ -112,11 +112,19 @@ __device__ __forceinline__ uint32_t f32x4_to_i8x4(float a, float b, float c, flo
+ 
+ // Sign-magnitude INT8 bytes masked into BF16 subnormals (|q|*2^-133); FMA by 2^127 (+ -0.0) yields exact q*2^-6.
+ __device__ __forceinline__ uint32_t i8_sm_lo_to_bf16x2(uint32_t word) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    const uint32_t lo16 = word & 0x807Fu;
++    const uint32_t hi16 = (word >> 16) & 0x807Fu;
++    const float f0 = (lo16 & 0x8000u ? -1.0f : 1.0f) * static_cast<float>(lo16 & 0x7Fu) * 0.015625f;
++    const float f1 = (hi16 & 0x8000u ? -1.0f : 1.0f) * static_cast<float>(hi16 & 0x7Fu) * 0.015625f;
++    return pack_bf16x2(f0, f1);
++#else
+     uint32_t r;
+     asm("fma.rn.bf16x2 %0, %1, %2, %3;"
+         : "=r"(r)
+         : "r"(word & 0x807F807Fu), "r"(0x7F007F00u), "r"(0x80008000u));
+     return r;
++#endif
+ }
+ 
+ __device__ __forceinline__ uint32_t i8_sm_hi_to_bf16x2(uint32_t word) {
+diff --git a/src/kernels/common/exl3_device.cuh b/src/kernels/common/exl3_device.cuh
+index 46a394f..e960e7c 100644
+--- a/src/kernels/common/exl3_device.cuh
++++ b/src/kernels/common/exl3_device.cuh
+@@ -20,17 +20,25 @@ __host__ __device__ constexpr int tile_words() noexcept {
+ }
+ 
+ __device__ __forceinline__ uint32_t ld_stream_u32(const uint32_t* p) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+     uint32_t r;
+     asm volatile("ld.global.nc.L1::no_allocate.u32 %0, [%1];" : "=r"(r) : "l"(p));
+     return r;
++#else
++    return __ldg(p);
++#endif
+ }
+ 
+ __device__ __forceinline__ uint2 ld_stream_u32x2(const uint32_t* p) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+     uint2 r;
+     asm volatile("ld.global.nc.L1::no_allocate.v2.u32 {%0, %1}, [%2];"
+                  : "=r"(r.x), "=r"(r.y)
+                  : "l"(p));
+     return r;
++#else
++    return __ldg(reinterpret_cast<const uint2*>(p));
++#endif
+ }
+ 
+ __device__ __forceinline__ uint32_t lop3_mcg(uint32_t x) {
+diff --git a/src/kernels/common/fp8x.cuh b/src/kernels/common/fp8x.cuh
+index 4767cf4..ddfc4bd 100644
+--- a/src/kernels/common/fp8x.cuh
++++ b/src/kernels/common/fp8x.cuh
+@@ -30,18 +30,18 @@ __device__ __forceinline__ uint32_t e4m3x2_to_bf16x2(uint32_t u) {
+     uint32_t r;
+     asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(r) : "h"(static_cast<unsigned short>(u)));
+     return r;
+-#elif __CUDA_ARCH__ >= 890
+-    const uint32_t h = e4m3x2_to_f16x2(u);
+-    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h));
+-    const __nv_bfloat162 b = __floats2bfloat162_rn(f.x, f.y);
+-    return *reinterpret_cast<const uint32_t*>(&b);
+-#else
++#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 890
+     // Bit-places E4M3 fields into BF16 (2^-120 scaled, subnormals preserved); FMA by 2^120 (+ -0.0) is exact.
+     const uint32_t w = __byte_perm(u, 0u, 0x4140u);
+     const uint32_t b = ((w << 4) & 0x07F007F0u) | ((w << 8) & 0x80008000u);
+     uint32_t r;
+     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(b), "r"(0x7B807B80u), "r"(0x80008000u));
+     return r;
++#else
++    const uint32_t h = e4m3x2_to_f16x2(u);
++    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h));
++    const __nv_bfloat162 b = __floats2bfloat162_rn(f.x, f.y);
++    return *reinterpret_cast<const uint32_t*>(&b);
+ #endif
+ }
+ 
+diff --git a/src/kernels/common/mma.cuh b/src/kernels/common/mma.cuh
+index b3df893..6f5953c 100644
+--- a/src/kernels/common/mma.cuh
++++ b/src/kernels/common/mma.cuh
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
+ #include <cstdint>
+@@ -10,13 +11,100 @@ __device__ __forceinline__ uint32_t smem_addr(const void* ptr) {
+     return static_cast<uint32_t>(__cvta_generic_to_shared(ptr));
+ }
+ 
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++namespace sm75_detail {
++
++// Both BF16 halves have |x| < 65536 (finite and <= 65280 < 65504, so FP16 never overflows).
++// Subnormal-for-FP16 values (< 2^-14) still retain full FP16 subnormal precision down to 2^-24 (~6e-8)
++// and flush cleanly to 0 below 2^-24 without tripping slow warp-shuffle fallback on softmax/activations.
++__device__ __forceinline__ bool bf16x2_fits_fp16(uint32_t x) {
++    return ((x & 0x7f80u) < 0x4780u) && ((x & 0x7f800000u) < 0x47800000u);
++}
++
++__device__ __forceinline__ uint32_t bf16x2_to_f16x2(uint32_t x) {
++    const float lo = __uint_as_float(x << 16);
++    const float hi = __uint_as_float(x & 0xffff0000u);
++    const __half2 h = __floats2half2_rn(lo, hi);
++    return *reinterpret_cast<const uint32_t*>(&h);
++}
++
++__device__ __forceinline__ void mma_f16_k8(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t b0) {
++    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
++                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
++                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
++                 : "r"(a0), "r"(a1), "r"(b0));
++}
++
++__device__ __noinline__ float4 mma_bf16_k16_fp32(float4 acc, uint32_t a0, uint32_t a1,
++                                                 uint32_t a2, uint32_t a3, uint32_t b0,
++                                                 uint32_t b1) {
++    constexpr uint32_t k_all = 0xffffffffu;
++    const uint32_t lane = threadIdx.x & 31u;
++    const uint32_t g = lane >> 2;
++    const uint32_t t = lane & 3u;
++    const uint32_t c0 = 2u * t;
++    const uint32_t c1 = c0 + 1u;
++#pragma unroll
++    for (int ks = 0; ks < 4; ++ks) {
++        const uint32_t src_a = (g << 2) | static_cast<uint32_t>(ks);
++        const uint32_t src_b0 = (c0 << 2) | static_cast<uint32_t>(ks);
++        const uint32_t src_b1 = (c1 << 2) | static_cast<uint32_t>(ks);
++        const uint32_t ra0 = __shfl_sync(k_all, a0, src_a);
++        const uint32_t ra1 = __shfl_sync(k_all, a1, src_a);
++        const uint32_t ra2 = __shfl_sync(k_all, a2, src_a);
++        const uint32_t ra3 = __shfl_sync(k_all, a3, src_a);
++        const uint32_t rb0_0 = __shfl_sync(k_all, b0, src_b0);
++        const uint32_t rb1_0 = __shfl_sync(k_all, b1, src_b0);
++        const uint32_t rb0_1 = __shfl_sync(k_all, b0, src_b1);
++        const uint32_t rb1_1 = __shfl_sync(k_all, b1, src_b1);
++        const float a0_l = __uint_as_float(ra0 << 16), a0_h = __uint_as_float(ra0 & 0xffff0000u);
++        const float a1_l = __uint_as_float(ra1 << 16), a1_h = __uint_as_float(ra1 & 0xffff0000u);
++        const float a2_l = __uint_as_float(ra2 << 16), a2_h = __uint_as_float(ra2 & 0xffff0000u);
++        const float a3_l = __uint_as_float(ra3 << 16), a3_h = __uint_as_float(ra3 & 0xffff0000u);
++        const float b00_l = __uint_as_float(rb0_0 << 16), b00_h = __uint_as_float(rb0_0 & 0xffff0000u);
++        const float b10_l = __uint_as_float(rb1_0 << 16), b10_h = __uint_as_float(rb1_0 & 0xffff0000u);
++        const float b01_l = __uint_as_float(rb0_1 << 16), b01_h = __uint_as_float(rb0_1 & 0xffff0000u);
++        const float b11_l = __uint_as_float(rb1_1 << 16), b11_h = __uint_as_float(rb1_1 & 0xffff0000u);
++        acc.x = fmaf(a0_l, b00_l, fmaf(a0_h, b00_h, fmaf(a2_l, b10_l, fmaf(a2_h, b10_h, acc.x))));
++        acc.y = fmaf(a0_l, b01_l, fmaf(a0_h, b01_h, fmaf(a2_l, b11_l, fmaf(a2_h, b11_h, acc.y))));
++        acc.z = fmaf(a1_l, b00_l, fmaf(a1_h, b00_h, fmaf(a3_l, b10_l, fmaf(a3_h, b10_h, acc.z))));
++        acc.w = fmaf(a1_l, b01_l, fmaf(a1_h, b01_h, fmaf(a3_l, b11_l, fmaf(a3_h, b11_h, acc.w))));
++    }
++    return acc;
++}
++
++}  // namespace sm75_detail
++#endif
++
+ // d[0..3] = 2x2 f32 output per lane (rows t/4, t/4+8; cols (t%4)*2+{0,1}).
+ __device__ __forceinline__ void mma_m16n8k16_bf16(float (&d)[4], const uint32_t (&a)[4],
+                                                   uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    constexpr uint32_t k_all = 0xffffffffu;
++    const bool ok = sm75_detail::bf16x2_fits_fp16(a[0]) && sm75_detail::bf16x2_fits_fp16(a[1]) &&
++                    sm75_detail::bf16x2_fits_fp16(a[2]) && sm75_detail::bf16x2_fits_fp16(a[3]) &&
++                    sm75_detail::bf16x2_fits_fp16(b0) && sm75_detail::bf16x2_fits_fp16(b1);
++    if (__all_sync(k_all, ok)) {
++        sm75_detail::mma_f16_k8(d, sm75_detail::bf16x2_to_f16x2(a[0]),
++                                sm75_detail::bf16x2_to_f16x2(a[1]),
++                                sm75_detail::bf16x2_to_f16x2(b0));
++        sm75_detail::mma_f16_k8(d, sm75_detail::bf16x2_to_f16x2(a[2]),
++                                sm75_detail::bf16x2_to_f16x2(a[3]),
++                                sm75_detail::bf16x2_to_f16x2(b1));
++    } else {
++        const float4 exact = sm75_detail::mma_bf16_k16_fp32(
++            make_float4(d[0], d[1], d[2], d[3]), a[0], a[1], a[2], a[3], b0, b1);
++        d[0] = exact.x;
++        d[1] = exact.y;
++        d[2] = exact.z;
++        d[3] = exact.w;
++    }
++#else
+     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
+ }
+ 
+ __device__ __forceinline__ void mma_m16n8k16_bf16(float (&d)[4], const uint32_t (&a)[4],
+@@ -27,10 +115,15 @@ __device__ __forceinline__ void mma_m16n8k16_bf16(float (&d)[4], const uint32_t
+ // d[0..3] = 2x2 f32 output per lane (rows t/4, t/4+8; cols (t%4)*2+{0,1}).
+ __device__ __forceinline__ void mma_m16n8k16_f16(float (&d)[4], const uint32_t (&a)[4],
+                                                  uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    sm75_detail::mma_f16_k8(d, a[0], a[1], b0);
++    sm75_detail::mma_f16_k8(d, a[2], a[3], b1);
++#else
+     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
+ }
+ 
+ __device__ __forceinline__ void mma_m16n8k16_f16(float (&d)[4], const uint32_t (&a)[4],
+@@ -47,10 +140,40 @@ __device__ __forceinline__ void mma_u4_f16(float (&d)[4], const uint4& a, uint32
+ // d[0..3] = 2x2 s32 output per lane (rows t/4, t/4+8; cols (t%4)*2+{0,1}); a=4x4 s8, b=2x4 s8.
+ __device__ __forceinline__ void mma_m16n8k32_s8(int32_t (&d)[4], const uint32_t (&a)[4],
+                                                 uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[0]), "+r"(d[1])
++                 : "r"(a[0]), "r"(b0));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[0]), "+r"(d[1])
++                 : "r"(a[2]), "r"(b1));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[2]), "+r"(d[3])
++                 : "r"(a[1]), "r"(b0));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[2]), "+r"(d[3])
++                 : "r"(a[3]), "r"(b1));
++#else
+     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
++}
++
++__device__ __forceinline__ void mma_m16n8k16_s8(int32_t (&d)[4], uint32_t a0, uint32_t a1,
++                                                uint32_t b) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[0]), "+r"(d[1])
++                 : "r"(a0), "r"(b));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
++                 : "+r"(d[2]), "+r"(d[3])
++                 : "r"(a1), "r"(b));
++#else
++    const uint32_t a[4] = {a0, a1, 0u, 0u};
++    mma_m16n8k32_s8(d, a, b, 0u);
++#endif
+ }
+ 
+ __device__ __forceinline__ void mma_m16n8k32_s8(int32_t (&d)[4], const uint32_t (&a)[4],
+@@ -101,9 +224,26 @@ __device__ __forceinline__ uint32_t movmatrix_x1(uint32_t x) {
+ }
+ 
+ __device__ __forceinline__ void cp_async16(uint32_t smem_dst, const void* gmem_src, int src_bytes = 16) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    uint4 v = make_uint4(0u, 0u, 0u, 0u);
++    if (src_bytes >= 16) {
++        v = *static_cast<const uint4*>(gmem_src);
++    } else if (src_bytes > 0) {
++        const auto* s = static_cast<const uint8_t*>(gmem_src);
++        uint32_t w[4] = {0u, 0u, 0u, 0u};
++        for (int i = 0; i < src_bytes; ++i) {
++            w[i >> 2] |= static_cast<uint32_t>(s[i]) << ((i & 3) * 8);
++        }
++        v = make_uint4(w[0], w[1], w[2], w[3]);
++    }
++    asm volatile("st.shared.v4.u32 [%0], {%1,%2,%3,%4};"
++                 :: "r"(smem_dst), "r"(v.x), "r"(v.y), "r"(v.z), "r"(v.w)
++                 : "memory");
++#else
+     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
+                  :: "r"(smem_dst), "l"(gmem_src), "r"(src_bytes)
+                  : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async16(void* smem_dst, const void* gmem_src, int src_bytes = 16) {
+@@ -111,40 +251,68 @@ __device__ __forceinline__ void cp_async16(void* smem_dst, const void* gmem_src,
+ }
+ 
+ __device__ __forceinline__ void cp_async_commit() {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile("" ::: "memory");
++#else
+     asm volatile("cp.async.commit_group;" ::: "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async_ca16(void* smem_dst, const void* gmem_src) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    *static_cast<uint4*>(smem_dst) = *static_cast<const uint4*>(gmem_src);
++#else
+     asm volatile("cp.async.ca.shared.global [%0], [%1], 16;"
+                  :: "r"(smem_addr(smem_dst)), "l"(gmem_src)
+                  : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async4(void* smem_dst, const void* gmem_src) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    *static_cast<uint32_t*>(smem_dst) = *static_cast<const uint32_t*>(gmem_src);
++#else
+     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;"
+                  :: "r"(smem_addr(smem_dst)), "l"(gmem_src)
+                  : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async4_z(void* smem_dst, const void* gmem_src, bool pred) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    *static_cast<uint32_t*>(smem_dst) = pred ? *static_cast<const uint32_t*>(gmem_src) : 0u;
++#else
+     asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;"
+                  :: "r"(smem_addr(smem_dst)), "l"(gmem_src), "r"(pred ? 4 : 0)
+                  : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async8(void* smem_dst, const void* gmem_src) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    *static_cast<uint2*>(smem_dst) = *static_cast<const uint2*>(gmem_src);
++#else
+     asm volatile("cp.async.ca.shared.global [%0], [%1], 8;"
+                  :: "r"(smem_addr(smem_dst)), "l"(gmem_src)
+                  : "memory");
++#endif
+ }
+ 
+ template <int k_groups>
+ __device__ __forceinline__ void cp_async_wait() {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile("" ::: "memory");
++#else
+     asm volatile("cp.async.wait_group %0;" :: "n"(k_groups) : "memory");
++#endif
+ }
+ 
+ __device__ __forceinline__ void cp_async_wait_all() {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile("" ::: "memory");
++#else
+     asm volatile("cp.async.wait_all;" ::: "memory");
++#endif
+ }
+ 
+ // XOR with (row & 7) spreads 8 consecutive rows across distinct 16-byte SMEM banks for conflict-free ldmatrix.
+diff --git a/src/kernels/dense/gemv.cu b/src/kernels/dense/gemv.cu
+index 9a32073..c5ef8ca 100644
+--- a/src/kernels/dense/gemv.cu
++++ b/src/kernels/dense/gemv.cu
+@@ -2268,169 +2268,182 @@ void launch_tile_format(const weights::Dense& w, int sms, bool use_pdl, bool use
+     });
+ }
+ 
+-template <int K, int Block, int SplitK, int Uq, template <int> class Epi, bool Gather,
+-          bool AllowInt8TcHint, class Make>
+-void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
+-                        const gpu::Paths& paths, Stream stream, Make make) {
+-    const bool use_pdl = (paths.pdl == gpu::PdlMode::on) && facts.has_pdl;
+-    const bool use_l2 = (paths.l2_hints == gpu::L2HintMode::evict_first) && facts.has_l2_evict_first;
++template <int k_m, l2::Evict k_evict, int K, int Block, int SplitK, int Uq,
++          template <int> class Epi, bool Gather, bool AllowInt8TcHint>
++void dispatch_gemv_for_m_evict(const weights::Dense& w, const gpu::Facts& facts,
++                               const gpu::Paths& paths, bool use_pdl, Stream stream,
++                               const Epi<k_m>& epi) {
++    using E = Epi<k_m>;
+     const auto* wp = static_cast<const uint8_t*>(w.data);
+     const auto* sc = static_cast<const float*>(w.scales);
+     const int32_t* rm = w.row_map;
+     const int rows = w.rows;
+ 
+-    auto go = [&](auto mc) {
+-        constexpr int k_m = decltype(mc)::value;
+-        using E = Epi<k_m>;
+-        E epi = make(mc);
+-
+-        if (w.format != weights::DenseFormat::bf16 && w.format != weights::DenseFormat::fp8 &&
+-            w.format != weights::DenseFormat::int8) {
+-            launch_tile_format<k_m, E, Gather>(w, facts.sms, use_pdl, use_l2, stream, epi);
+-            return;
++    auto with_fmt = [&](auto&& fn) {
++        if (w.format == weights::DenseFormat::fp8) {
++            fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::fp8>{});
++        } else if (w.format == weights::DenseFormat::int8) {
++            fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::int8>{});
++        } else {
++            fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::bf16>{});
+         }
++    };
+ 
+-        auto with_fmt = [&](auto&& fn) {
+-            if (w.format == weights::DenseFormat::fp8) {
+-                fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::fp8>{});
+-            } else if (w.format == weights::DenseFormat::int8) {
+-                fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::int8>{});
+-            } else {
+-                fn(std::integral_constant<weights::DenseFormat, weights::DenseFormat::bf16>{});
++    constexpr bool k_is_wo = !Gather && !E::k_scatter && (K == 3072);
++    auto run_wo_vec = [&](auto ntile_c) {
++        constexpr int k_nt = decltype(ntile_c)::value;
++        const dim3 grid(static_cast<unsigned>(rows / k_nt));
++        with_fmt([&](auto ft) {
++            launch_dense(gemv_wo_vec_kernel<decltype(ft)::value, K, 1, k_nt, 1, E, k_evict>,
++                         grid, k_nt * 32, 0, 1, false, use_pdl, stream, wp, sc, 0u, epi);
++        });
++    };
++    auto run_wo_mma = [&](auto ntile_c, auto sk_c) {
++        constexpr int k_nt = decltype(ntile_c)::value;
++        constexpr int k_sk = decltype(sk_c)::value;
++        const dim3 grid(static_cast<unsigned>(rows / k_nt));
++        with_fmt([&](auto ft) {
++            constexpr weights::DenseFormat k_f = decltype(ft)::value;
++            constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
++            launch_dense(gemv_wo_mma_kernel<k_f, K, k_m, k_nt, k_sk, k_u, E, k_evict>,
++                         grid, k_sk * 32, 0, 1, false, use_pdl, stream, wp, sc, 0u, epi);
++        });
++    };
++    if constexpr (k_is_wo) {
++        if constexpr (k_m == 1) {
++            if (is_wave_balanced(rows, 9, facts)) { run_wo_vec(std::integral_constant<int, 9>{}); return; }
++            if (is_wave_balanced(rows, 6, facts)) { run_wo_vec(std::integral_constant<int, 6>{}); return; }
++            if ((rows % 4) == 0) { run_wo_vec(std::integral_constant<int, 4>{}); return; }
++        } else if constexpr (k_m >= 2) {
++            if (is_wave_balanced(rows, 6, facts)) {
++                run_wo_mma(std::integral_constant<int, 6>{}, std::integral_constant<int, 4>{});
++                return;
+             }
+-        };
++            if ((rows % 8) == 0) {
++                run_wo_mma(std::integral_constant<int, 8>{}, std::integral_constant<int, 2>{});
++                return;
++            }
++        }
++    }
+ 
+-        auto launch_with_evict = [&](auto evict_tag) {
+-            constexpr l2::Evict k_evict = decltype(evict_tag)::value;
+-            constexpr bool k_is_wo = !Gather && !E::k_scatter && (K == 3072);
+-            auto run_wo_vec = [&](auto ntile_c) {
+-                constexpr int k_nt = decltype(ntile_c)::value;
+-                const dim3 grid(static_cast<unsigned>(rows / k_nt));
+-                with_fmt([&](auto ft) {
+-                    launch_dense(gemv_wo_vec_kernel<decltype(ft)::value, K, 1, k_nt, 1, E, k_evict>,
+-                                 grid, k_nt * 32, 0, 1, false, use_pdl, stream, wp, sc, 0u, epi);
+-                });
+-            };
+-            auto run_wo_mma = [&](auto ntile_c, auto sk_c) {
+-                constexpr int k_nt = decltype(ntile_c)::value;
+-                constexpr int k_sk = decltype(sk_c)::value;
+-                const dim3 grid(static_cast<unsigned>(rows / k_nt));
++    const bool compact_l2 = (facts.cc() < 89) || (facts.l2_bytes > 0 && facts.l2_bytes < (32ULL << 20));
++    constexpr bool k_vec_small_m =
++        E::k_scatter && (K == 2304) && (Block == 256) &&
++        ((k_m == 2) || (E::k_inputs == 1 && k_m >= 2 && k_m <= 4));
++    if constexpr (k_vec_small_m) {
++        const bool large_single =
++            (E::k_inputs == 1) && (facts.sms > 0) && (rows >= facts.sms * 16) &&
++            (!compact_l2 || k_m <= 3);
++        if (w.format != weights::DenseFormat::bf16 &&
++            !prefer_int8_m1_tc(facts, paths, AllowInt8TcHint) &&
++            (k_m == 2 || large_single)) {
++            auto run_vec_q = [&](auto blk_c) {
++                constexpr int k_b = decltype(blk_c)::value;
++                const dim3 grid(static_cast<unsigned>((rows * 16 + k_b - 1) / k_b));
+                 with_fmt([&](auto ft) {
+                     constexpr weights::DenseFormat k_f = decltype(ft)::value;
+-                    constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
+-                    launch_dense(gemv_wo_mma_kernel<k_f, K, k_m, k_nt, k_sk, k_u, E, k_evict>,
+-                                 grid, k_sk * 32, 0, 1, false, use_pdl, stream, wp, sc, 0u, epi);
++                    if constexpr (k_f != weights::DenseFormat::bf16) {
++                        launch_dense(gemv_vec_kernel<k_f, K, k_m, 16, k_b, E, Gather, k_evict>,
++                                     grid, k_b, 0, 1, false, use_pdl, stream, wp, sc, rows,
++                                     0u, epi, rm);
++                    }
+                 });
+             };
+-            if constexpr (k_is_wo) {
+-                if constexpr (k_m == 1) {
+-                    if (is_wave_balanced(rows, 9, facts)) { run_wo_vec(std::integral_constant<int, 9>{}); return; }
+-                    if (is_wave_balanced(rows, 6, facts)) { run_wo_vec(std::integral_constant<int, 6>{}); return; }
+-                    if ((rows % 4) == 0) { run_wo_vec(std::integral_constant<int, 4>{}); return; }
+-                } else if constexpr (k_m >= 2) {
+-                    if (is_wave_balanced(rows, 6, facts)) {
+-                        run_wo_mma(std::integral_constant<int, 6>{}, std::integral_constant<int, 4>{});
+-                        return;
+-                    }
+-                    if ((rows % 8) == 0) {
+-                        run_wo_mma(std::integral_constant<int, 8>{}, std::integral_constant<int, 2>{});
+-                        return;
+-                    }
+-                }
+-            }
++            if (E::k_inputs > 1 && facts.cc() < 89) run_vec_q(std::integral_constant<int, 128>{});
++            else run_vec_q(std::integral_constant<int, 256>{});
++            return;
++        }
++    }
++
++    constexpr bool k_nosync_mma = E::k_scatter && (E::k_inputs == 1) && (K == 2304) && (k_m >= 2);
++    if constexpr (k_nosync_mma) {
++        constexpr int k_w = 4;
++        const dim3 blocks(static_cast<unsigned>((rows + 16 * k_w - 1) / (16 * k_w)));
++        with_fmt([&](auto ft) {
++            constexpr weights::DenseFormat k_f = decltype(ft)::value;
++            constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
++            launch_dense(gemv_mma_nosync_kernel<k_f, K, k_m, k_w, k_u, E, Gather, k_evict>,
++                         blocks, 32 * k_w, 0, 1, false, use_pdl, stream, wp, sc, rows,
++                         0u, epi, rm);
++        });
++        return;
++    }
+ 
+-            const bool compact_l2 = (facts.cc() < 89) || (facts.l2_bytes > 0 && facts.l2_bytes < (32ULL << 20));
+-            constexpr bool k_vec_small_m =
+-                E::k_scatter && (K == 2304) && (Block == 256) &&
+-                ((k_m == 2) || (E::k_inputs == 1 && k_m >= 2 && k_m <= 4));
+-            if constexpr (k_vec_small_m) {
+-                const bool large_single =
+-                    (E::k_inputs == 1) && (facts.sms > 0) && (rows >= facts.sms * 16) &&
+-                    (!compact_l2 || k_m <= 3);
+-                if (w.format != weights::DenseFormat::bf16 &&
+-                    !prefer_int8_m1_tc(facts, paths, AllowInt8TcHint) &&
+-                    (k_m == 2 || large_single)) {
+-                    auto run_vec_q = [&](auto blk_c) {
+-                        constexpr int k_b = decltype(blk_c)::value;
+-                        const dim3 grid(static_cast<unsigned>((rows * 16 + k_b - 1) / k_b));
+-                        with_fmt([&](auto ft) {
+-                            constexpr weights::DenseFormat k_f = decltype(ft)::value;
+-                            if constexpr (k_f != weights::DenseFormat::bf16) {
+-                                launch_dense(gemv_vec_kernel<k_f, K, k_m, 16, k_b, E, Gather, k_evict>,
+-                                             grid, k_b, 0, 1, false, use_pdl, stream, wp, sc, rows,
+-                                             0u, epi, rm);
+-                            }
+-                        });
+-                    };
+-                    if (E::k_inputs > 1 && facts.cc() < 89) run_vec_q(std::integral_constant<int, 128>{});
+-                    else run_vec_q(std::integral_constant<int, 256>{});
++    auto run_mma = [&]() {
++        const dim3 blocks(static_cast<unsigned>((rows + 15) / 16));
++        with_fmt([&](auto ft) {
++            constexpr weights::DenseFormat k_f = decltype(ft)::value;
++            constexpr int k_span = (k_f == weights::DenseFormat::bf16) ? 32 : 64;
++            constexpr int k_u_pref = (k_f == weights::DenseFormat::bf16) ? k_mma_u_bf16 : Uq;
++            constexpr int k_ks = K / SplitK;
++            constexpr int k_u =
++                (k_ks % (k_span * k_u_pref) == 0) ? k_u_pref
++                : (k_ks % (k_span * 4) == 0)      ? 4
++                : (k_ks % (k_span * 2) == 0)      ? 2
++                                                  : 1;
++            launch_dense(gemv_mma_kernel<k_f, K, k_m, SplitK, k_u, E, Gather, k_evict>,
++                         blocks, 32 * SplitK, 0, 1, false, use_pdl, stream, wp, sc, rows,
++                         0u, epi, rm);
++        });
++    };
++    if constexpr (k_m == 1 && Block > 0) {
++        const bool force_tc = (paths.dense_m1 == gpu::DenseM1Path::tensor_core);
++        const bool use_tc =
++            (w.format == weights::DenseFormat::int8)
++                ? prefer_int8_m1_tc(facts, paths, AllowInt8TcHint)
++                : force_tc;
++        if (use_tc) { run_mma(); return; }
++        constexpr int k_block = Block > 0 ? Block : 32;
++        with_fmt([&](auto ft) {
++            constexpr weights::DenseFormat k_f = decltype(ft)::value;
++            constexpr int k_t = (k_f == weights::DenseFormat::bf16) ? 32 : 16;
++            if constexpr (k_f != weights::DenseFormat::bf16 && Block == 256 && E::k_inputs > 1) {
++                if (facts.cc() < 89) {
++                    launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, 128, E, Gather, k_evict>,
++                                 dim3(static_cast<unsigned>((rows * k_t + 127) / 128)), 128,
++                                 0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
+                     return;
+                 }
+             }
++            launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, k_block, E, Gather, k_evict>,
++                         dim3(static_cast<unsigned>((rows * k_t + k_block - 1) / k_block)),
++                         k_block, 0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
++        });
++    } else {
++        run_mma();
++    }
++}
+ 
+-            constexpr bool k_nosync_mma = E::k_scatter && (E::k_inputs == 1) && (K == 2304) && (k_m >= 2);
+-            if constexpr (k_nosync_mma) {
+-                constexpr int k_w = 4;
+-                const dim3 blocks(static_cast<unsigned>((rows + 16 * k_w - 1) / (16 * k_w)));
+-                with_fmt([&](auto ft) {
+-                    constexpr weights::DenseFormat k_f = decltype(ft)::value;
+-                    constexpr int k_u = (k_f == weights::DenseFormat::bf16) ? 3 : 4;
+-                    launch_dense(gemv_mma_nosync_kernel<k_f, K, k_m, k_w, k_u, E, Gather, k_evict>,
+-                                 blocks, 32 * k_w, 0, 1, false, use_pdl, stream, wp, sc, rows,
+-                                 0u, epi, rm);
+-                });
+-                return;
+-            }
++template <int k_m, int K, int Block, int SplitK, int Uq, template <int> class Epi, bool Gather,
++          bool AllowInt8TcHint, class Make>
++void dispatch_gemv_for_m(const weights::Dense& w, const gpu::Facts& facts,
++                         const gpu::Paths& paths, Stream stream, Make& make) {
++    const bool use_pdl = (paths.pdl == gpu::PdlMode::on) && facts.has_pdl;
++    const bool use_l2 = (paths.l2_hints == gpu::L2HintMode::evict_first) && facts.has_l2_evict_first;
+ 
+-            auto run_mma = [&]() {
+-                const dim3 blocks(static_cast<unsigned>((rows + 15) / 16));
+-                with_fmt([&](auto ft) {
+-                    constexpr weights::DenseFormat k_f = decltype(ft)::value;
+-                    constexpr int k_span = (k_f == weights::DenseFormat::bf16) ? 32 : 64;
+-                    constexpr int k_u_pref = (k_f == weights::DenseFormat::bf16) ? k_mma_u_bf16 : Uq;
+-                    constexpr int k_ks = K / SplitK;
+-                    constexpr int k_u =
+-                        (k_ks % (k_span * k_u_pref) == 0) ? k_u_pref
+-                        : (k_ks % (k_span * 4) == 0)      ? 4
+-                        : (k_ks % (k_span * 2) == 0)      ? 2
+-                                                          : 1;
+-                    launch_dense(gemv_mma_kernel<k_f, K, k_m, SplitK, k_u, E, Gather, k_evict>,
+-                                 blocks, 32 * SplitK, 0, 1, false, use_pdl, stream, wp, sc, rows,
+-                                 0u, epi, rm);
+-                });
+-            };
+-            if constexpr (k_m == 1 && Block > 0) {
+-                const bool force_tc = (paths.dense_m1 == gpu::DenseM1Path::tensor_core);
+-                const bool use_tc =
+-                    (w.format == weights::DenseFormat::int8)
+-                        ? prefer_int8_m1_tc(facts, paths, AllowInt8TcHint)
+-                        : force_tc;
+-                if (use_tc) { run_mma(); return; }
+-                constexpr int k_block = Block > 0 ? Block : 32;
+-                with_fmt([&](auto ft) {
+-                    constexpr weights::DenseFormat k_f = decltype(ft)::value;
+-                    constexpr int k_t = (k_f == weights::DenseFormat::bf16) ? 32 : 16;
+-                    if constexpr (k_f != weights::DenseFormat::bf16 && Block == 256 && E::k_inputs > 1) {
+-                        if (facts.cc() < 89) {
+-                            launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, 128, E, Gather, k_evict>,
+-                                         dim3(static_cast<unsigned>((rows * k_t + 127) / 128)), 128,
+-                                         0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
+-                            return;
+-                        }
+-                    }
+-                    launch_dense(gemv_vec_kernel<k_f, K, k_m, k_t, k_block, E, Gather, k_evict>,
+-                                 dim3(static_cast<unsigned>((rows * k_t + k_block - 1) / k_block)),
+-                                 k_block, 0, 1, false, use_pdl, stream, wp, sc, rows, 0u, epi, rm);
+-                });
+-            } else {
+-                run_mma();
+-            }
+-        };
++    using E = Epi<k_m>;
++    E epi = make(std::integral_constant<int, k_m>{});
+ 
+-        l2::dispatch_evict(use_l2, launch_with_evict);
+-    };
++    if (w.format != weights::DenseFormat::bf16 && w.format != weights::DenseFormat::fp8 &&
++        w.format != weights::DenseFormat::int8) {
++        launch_tile_format<k_m, E, Gather>(w, facts.sms, use_pdl, use_l2, stream, epi);
++        return;
++    }
+ 
+-    dispatch_m(m, "dense: m must be in 1..8", go);
++    l2::dispatch_evict(use_l2, [&](auto evict_tag) {
++        dispatch_gemv_for_m_evict<k_m, decltype(evict_tag)::value, K, Block, SplitK, Uq, Epi,
++                                  Gather, AllowInt8TcHint>(w, facts, paths, use_pdl, stream, epi);
++    });
++}
++
++template <int K, int Block, int SplitK, int Uq, template <int> class Epi, bool Gather,
++          bool AllowInt8TcHint, class Make>
++void dispatch_gemv_impl(const weights::Dense& w, int m, const gpu::Facts& facts,
++                        const gpu::Paths& paths, Stream stream, Make make) {
++    dispatch_m(m, "dense: m must be in 1..8", [&](auto mc) {
++        dispatch_gemv_for_m<decltype(mc)::value, K, Block, SplitK, Uq, Epi, Gather, AllowInt8TcHint>(
++            w, facts, paths, stream, make);
++    });
+ }
+ 
+ template <int K, int Block, int SplitK, int Uq, template <int> class Epi, bool AllowInt8TcHint,
+diff --git a/src/kernels/dense/weight_tile.cuh b/src/kernels/dense/weight_tile.cuh
+index d9d5aa6..03db915 100644
+--- a/src/kernels/dense/weight_tile.cuh
++++ b/src/kernels/dense/weight_tile.cuh
+@@ -54,15 +54,20 @@ __device__ __forceinline__ float dot_bf16x2_bf16x2(const uint32_t (&w_bf16x2)[4]
+ 
+ // Bit-places E4M3 into BF16 (val * 2^-120, subnormals preserved); FMA by 2^120 (+ -0.0) is exact.
+ __device__ __forceinline__ uint32_t e4m3x2_to_bf16x2_perm(uint32_t word, uint32_t perm) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    const uint32_t w = __byte_perm(word, 0u, perm);
++    return fp8x::e4m3x2_to_bf16x2((w & 0xFFu) | ((w >> 8) & 0xFF00u));
++#else
+     const uint32_t w = __byte_perm(word, 0u, perm);
+     const uint32_t b = ((w << 4) & 0x07F007F0u) | ((w << 8) & 0x80008000u);
+     uint32_t r;
+     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(b), "r"(0x7B807B80u), "r"(0x80008000u));
+     return r;
++#endif
+ }
+ 
+ __device__ __forceinline__ uint32_t e4m3_lo_to_bf16x2(uint32_t word) {
+-#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT
++#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
+     return fp8x::e4m3x2_to_bf16x2(word & 0xFFFFu);
+ #else
+     return e4m3x2_to_bf16x2_perm(word, 0x4140u);
+@@ -70,7 +75,7 @@ __device__ __forceinline__ uint32_t e4m3_lo_to_bf16x2(uint32_t word) {
+ }
+ 
+ __device__ __forceinline__ uint32_t e4m3_hi_to_bf16x2(uint32_t word) {
+-#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT
++#if SEPPIA_HAS_BLACKWELL_FP8_BF16_CVT || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
+     return fp8x::e4m3x2_to_bf16x2(word >> 16);
+ #else
+     return e4m3x2_to_bf16x2_perm(word, 0x4342u);
+@@ -1112,26 +1117,24 @@ __device__ __forceinline__ void mma_q6k_smem_block(
+         const float dsb1 =
+             d_b * static_cast<float>(reinterpret_cast<const int8_t*>(pb + 192)[2 * sb + 1]);
+         {
+-            const uint32_t a_op[4] = {wa0, wb0, 0u, 0u};
+             const uint32_t bx =
+                 (rg < M)
+                     ? static_cast<uint32_t>(__ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + t))
+                     : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+-            mma_m16n8k32_s8(d_int, a_op, bx, 0u);
++            mma_m16n8k16_s8(d_int, wa0, wb0, bx);
+             acc[0] = fmaf(dsa0 * xd0, static_cast<float>(d_int[0]), acc[0]);
+             acc[1] = fmaf(dsa0 * xd1, static_cast<float>(d_int[1]), acc[1]);
+             acc[2] = fmaf(dsb0 * xd0, static_cast<float>(d_int[2]), acc[2]);
+             acc[3] = fmaf(dsb0 * xd1, static_cast<float>(d_int[3]), acc[3]);
+         }
+         {
+-            const uint32_t a_op[4] = {wa1, wb1, 0u, 0u};
+             const uint32_t bx =
+                 (rg < M) ? static_cast<uint32_t>(
+                                __ldg(q8_qs + (rg * nblocks + blk_base + sb) * 8 + 4 + t))
+                          : 0u;
+             int32_t d_int[4] = {0, 0, 0, 0};
+-            mma_m16n8k32_s8(d_int, a_op, bx, 0u);
++            mma_m16n8k16_s8(d_int, wa1, wb1, bx);
+             acc[0] = fmaf(dsa1 * xd0, static_cast<float>(d_int[0]), acc[0]);
+             acc[1] = fmaf(dsa1 * xd1, static_cast<float>(d_int[1]), acc[1]);
+             acc[2] = fmaf(dsb1 * xd0, static_cast<float>(d_int[2]), acc[2]);
+diff --git a/src/kernels/head/pruned_unembed.cu b/src/kernels/head/pruned_unembed.cu
+index 9ad2f68..70524e3 100644
+--- a/src/kernels/head/pruned_unembed.cu
++++ b/src/kernels/head/pruned_unembed.cu
+@@ -90,10 +90,29 @@ ScratchView bind_scratch(const Workspace& ws, int max_m, int rows) {
+ // d[0..3] = 2x2 s32 popc(a^b) per lane (rows g, g+8; cols 2*t, 2*t+1); a=4x32b, b=2x32b.
+ __device__ __forceinline__ void mma_m16n8k256_b1_xor(int32_t (&d)[4], const uint32_t (&a)[4],
+                                                      uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    asm volatile(
++        "mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.xor.popc {%0,%1}, {%2}, {%3}, {%0,%1};"
++        : "+r"(d[0]), "+r"(d[1])
++        : "r"(a[0]), "r"(b0));
++    asm volatile(
++        "mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.xor.popc {%0,%1}, {%2}, {%3}, {%0,%1};"
++        : "+r"(d[0]), "+r"(d[1])
++        : "r"(a[2]), "r"(b1));
++    asm volatile(
++        "mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.xor.popc {%0,%1}, {%2}, {%3}, {%0,%1};"
++        : "+r"(d[2]), "+r"(d[3])
++        : "r"(a[1]), "r"(b0));
++    asm volatile(
++        "mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.xor.popc {%0,%1}, {%2}, {%3}, {%0,%1};"
++        : "+r"(d[2]), "+r"(d[3])
++        : "r"(a[3]), "r"(b1));
++#else
+     asm volatile("mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32.xor.popc "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
+ }
+ 
+ __device__ __forceinline__ uint2 ld_u2_stream(const uint2* ptr, uint64_t pol) {
+diff --git a/src/kernels/moe/down.cu b/src/kernels/moe/down.cu
+index b1d7ae3..d1547d1 100644
+--- a/src/kernels/moe/down.cu
++++ b/src/kernels/moe/down.cu
+@@ -697,7 +697,7 @@ void launch_down_q4_fast(const uint16_t* act_bf16, int m, const int32_t* idx, co
+                                   dim3(256), 0, stream, enable_pdl, act_bf16, idx, wts, w, conv_w,
+                                   conv_state, out_f32, conv_hist_f32));
+         }
+-    } else if (kF == weights::ExpertFormat::q4_k && m >= 4 && facts.cc() >= 80) {
++    } else if (kF == weights::ExpertFormat::q4_k && m >= 4 && facts.cc() >= 75) {
+         if constexpr (kF == weights::ExpertFormat::q4_k) {
+             const int nslots = m * k_topk;
+             const std::size_t total_blks = static_cast<std::size_t>(nslots) * (kI / 32);
+diff --git a/src/kernels/moe/moe_device.cuh b/src/kernels/moe/moe_device.cuh
+index 06667b3..17ddb6d 100644
+--- a/src/kernels/moe/moe_device.cuh
++++ b/src/kernels/moe/moe_device.cuh
+@@ -273,11 +273,16 @@ __device__ __forceinline__ uint32_t e2m1x4_lut_s8x4(uint32_t u16, uint32_t lut_l
+ // d[0..3] = 2x2 s32 output per lane (rows t/4, t/4+8; cols (t%4)*2+{0,1}); a=4x4 s8, b=2x4 s8.
+ __device__ __forceinline__ void mma_m16n8k32_s8_z(int32_t (&d)[4], const uint32_t (&a)[4],
+                                                   uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    d[0] = d[1] = d[2] = d[3] = 0;
++    mma_m16n8k32_s8(d, a, b0, b1);
++#else
+     const int32_t z = 0;
+     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
+                  : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(z));
++#endif
+ }
+ 
+ #if SEPPIA_HAS_BLACKWELL_CVT
+@@ -3414,6 +3419,18 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
+     }
+ }
+ 
++__device__ __forceinline__ __nv_bfloat162 bf162_fma(__nv_bfloat162 a, __nv_bfloat162 b,
++                                                    __nv_bfloat162 c) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
++    return __hfma2(a, b, c);
++#else
++    const float2 fa = __bfloat1622float2(a);
++    const float2 fb = __bfloat1622float2(b);
++    const float2 fc = __bfloat1622float2(c);
++    return __floats2bfloat162_rn(fmaf(fa.x, fb.x, fc.x), fmaf(fa.y, fb.y, fc.y));
++#endif
++}
++
+ __device__ __forceinline__ float dot_q4k_8l_bf16(const Sb256Dec8L<weights::ExpertFormat::q4_k>& dec,
+                                                  int sb, int l8, const uint16_t* __restrict__ act_row) {
+     const int g = l8 >> 1;
+@@ -3443,11 +3460,11 @@ __device__ __forceinline__ float dot_q4k_8l_bf16(const Sb256Dec8L<weights::Exper
+         const __nv_bfloat162 b0 = *reinterpret_cast<const __nv_bfloat162*>(&bx0);
+         const __nv_bfloat162 b1 = *reinterpret_cast<const __nv_bfloat162*>(&bx1);
+         sx0 = __hadd2(sx0, __hadd2(a0, a1));
+-        s0 = __hfma2(wl0, a0, s0);
+-        s0 = __hfma2(wl1, a1, s0);
++        s0 = bf162_fma(wl0, a0, s0);
++        s0 = bf162_fma(wl1, a1, s0);
+         sx1 = __hadd2(sx1, __hadd2(b0, b1));
+-        s1 = __hfma2(wh0, b0, s1);
+-        s1 = __hfma2(wh1, b1, s1);
++        s1 = bf162_fma(wh0, b0, s1);
++        s1 = bf162_fma(wh1, b1, s1);
+     };
+     {
+         const uint4 x0a = load_ro_u4(act_row + col0);
+@@ -3550,11 +3567,11 @@ __device__ __forceinline__ float dot_kquant_8l_bf16(const Sb256Dec8L<k_fmt>& dec
+             const __nv_bfloat162 b0 = *reinterpret_cast<const __nv_bfloat162*>(&bx0);
+             const __nv_bfloat162 b1 = *reinterpret_cast<const __nv_bfloat162*>(&bx1);
+             sx0 = __hadd2(sx0, __hadd2(a0, a1));
+-            s0 = __hfma2(wl0, a0, s0);
+-            s0 = __hfma2(wl1, a1, s0);
++            s0 = bf162_fma(wl0, a0, s0);
++            s0 = bf162_fma(wl1, a1, s0);
+             sx1 = __hadd2(sx1, __hadd2(b0, b1));
+-            s1 = __hfma2(wh0, b0, s1);
+-            s1 = __hfma2(wh1, b1, s1);
++            s1 = bf162_fma(wh0, b0, s1);
++            s1 = bf162_fma(wh1, b1, s1);
+         };
+         {
+             const uint4 x0a = load_ro_u4(act_row + col0);
+@@ -3593,7 +3610,7 @@ __device__ __forceinline__ float dot_kquant_8l_bf16(const Sb256Dec8L<k_fmt>& dec
+             const __nv_bfloat162 w1 = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&w1_u), k160);
+             const __nv_bfloat162 x0 = *reinterpret_cast<const __nv_bfloat162*>(&x.x);
+             const __nv_bfloat162 x1 = *reinterpret_cast<const __nv_bfloat162*>(&x.y);
+-            const float2 f = __bfloat1622float2(__hfma2(w1, x1, __hmul2(w0, x0)));
++            const float2 f = __bfloat1622float2(bf162_fma(w1, x1, __hmul2(w0, x0)));
+             const uint32_t scp = (sub < 4) ? dec.sc0 : dec.sc1;
+             const float sc =
+                 static_cast<float>(static_cast<int8_t>((scp >> (8 * (sub & 3))) & 0xFFu));
+diff --git a/src/kernels/moe/wgemm.cu b/src/kernels/moe/wgemm.cu
+index f9b4f5c..0e2d68c 100644
+--- a/src/kernels/moe/wgemm.cu
++++ b/src/kernels/moe/wgemm.cu
+@@ -964,10 +964,15 @@ __device__ __forceinline__ uint32_t lds_u32_off2(const unsigned char* base, int
+ __device__ __forceinline__ void mma_m16n8k32_s8_bias(int32_t (&d)[4], const uint32_t (&a)[4],
+                                                      uint32_t b0, uint32_t b1) {
+     constexpr int32_t k_bias = 0x4B400000;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    d[0] = d[1] = d[2] = d[3] = k_bias;
++    mma_m16n8k32_s8(d, a, b0, b1);
++#else
+     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
+                  : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(k_bias));
++#endif
+ }
+ 
+ __device__ __forceinline__ uint32_t iq4_lo_to_s8x4(uint32_t q32) {
+@@ -1793,8 +1798,11 @@ void run_wgemm_q8(const void* codes, weights::ExpertFormat fmt, weights::GateUpL
+ 
+     const int avg_pairs = (tokens * s.top_k + s.experts - 1) / s.experts;
+     const int smem128 = wgemm_q8_smem_bytes(128, fmt);
++    const int smem64 = wgemm_q8_smem_bytes(64, fmt);
+     const int tile_m =
+-        (tr == 32) ? 32 : ((k_is_up && avg_pairs > 32 && fast_smem_fits(facts, smem128)) ? 128 : 64);
++        (facts.cc() < 80 || tr == 32 || !fast_smem_fits(facts, smem64))
++            ? 32
++            : ((k_is_up && avg_pairs > 32 && fast_smem_fits(facts, smem128)) ? 128 : 64);
+     const WgemmQ8Args g{static_cast<const uint8_t*>(codes), a_i8,
+                         reinterpret_cast<const float2*>(a_ds), work, out_bf16, s.hidden, s.inter, k};
+ 
+@@ -1903,7 +1911,7 @@ void wgemm_down_fp8(const weights::Expert& expert, const uint8_t* act_fp8, const
+ 
+ bool wgemm_int8_supported(weights::ExpertFormat format, weights::GateUpLayout layout, bool is_up,
+                           const gpu::Facts& facts, const Shape& shape) noexcept {
+-    if (facts.cc() < 80) return false;
++    if (facts.cc() < 75) return false;
+     if (!shape.has_fast_tile()) return false;
+     if (is_up && layout != weights::GateUpLayout::interleaved) return false;
+     if (format != weights::ExpertFormat::nvfp4) return false;
+@@ -1951,13 +1959,13 @@ void wgemm_down_int8(const weights::Expert& expert, const int8_t* act_i8, const
+ 
+ bool wgemm_q8_supported(weights::ExpertFormat format, weights::GateUpLayout, bool is_up,
+                         const gpu::Facts& facts, const Shape& shape) noexcept {
+-    if (facts.cc() < 80) return false;
++    if (facts.cc() < 75) return false;
+     if (!is_kquant_fast_format(format)) return false;
+     const int k = is_up ? shape.hidden : shape.inter;
+     const int n = is_up ? (2 * shape.inter) : shape.hidden;
+     if (k <= 0 || n <= 0 || (k % 256) != 0 || (n % k_tn) != 0) return false;
+     if (format == weights::ExpertFormat::q6_k && (k % 512) != 0) return false;
+-    return fast_smem_fits(facts, wgemm_q8_smem_bytes(128, format));
++    return fast_smem_fits(facts, wgemm_q8_smem_bytes(32, format));
+ }
+ 
+ void quantize_q8(const uint16_t* x_bf16, int rows, int cols, int8_t* out_i8, float* out_ds,
+diff --git a/src/models/common/dflash2_kernels.cu b/src/models/common/dflash2_kernels.cu
+index 82a34ea..1a899aa 100644
+--- a/src/models/common/dflash2_kernels.cu
++++ b/src/models/common/dflash2_kernels.cu
+@@ -54,6 +54,19 @@ __device__ __forceinline__ uint32_t i4_pair_to_bf16x2(uint32_t byte_pair) {
+     return *reinterpret_cast<const uint32_t*>(&r);
+ }
+ 
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++// 0x6400|q encodes exact fp16 (1024+q) for q in [0..15]; subtracting 1032 (0x6408) yields exact (q-8) in 1 native HADD2.
++__device__ __forceinline__ uint32_t i4_pair_to_f16x2(uint32_t byte_pair) {
++    const uint32_t packed =
++        (byte_pair & 0x000Fu) | ((byte_pair & 0x00F0u) << 12) | 0x64006400u;
++    const uint32_t bias_bits = 0x64086408u;
++    const __half2 v = *reinterpret_cast<const __half2*>(&packed);
++    const __half2 b = *reinterpret_cast<const __half2*>(&bias_bits);
++    const __half2 r = __hsub2(v, b);
++    return *reinterpret_cast<const uint32_t*>(&r);
++}
++#endif
++
+ __device__ __forceinline__ void apply_neox_rope_pair(float x0, float x1, int pair, int64_t pos,
+                                                      float neg_2_log_theta_over_d,
+                                                      __nv_bfloat16& out0, __nv_bfloat16& out1) {
+@@ -209,6 +222,29 @@ int4_gemv_bf16_kernel(const __nv_bfloat16* __restrict__ x, int m,
+             for (int s = 0; s < 4; ++s) {
+                 const uint4 xv = lx ? __ldg(reinterpret_cast<const uint4*>(x_grp + s * 8))
+                                     : make_uint4(0u, 0u, 0u, 0u);
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++                const bool x_ok = seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.x) &&
++                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.y) &&
++                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.z) &&
++                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.w);
++                if (__all_sync(0xffffffffu, x_ok)) {
++                    const uint32_t af0[4] = {
++                        i4_pair_to_f16x2(aw[s]), i4_pair_to_f16x2(bw[s]),
++                        i4_pair_to_f16x2(aw[s] >> 8), i4_pair_to_f16x2(bw[s] >> 8),
++                    };
++                    seppia::kernels::mma_m16n8k16_f16(
++                        gacc, af0, seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.x),
++                        seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.y));
++                    const uint32_t af1[4] = {
++                        i4_pair_to_f16x2(aw[s] >> 16), i4_pair_to_f16x2(bw[s] >> 16),
++                        i4_pair_to_f16x2(aw[s] >> 24), i4_pair_to_f16x2(bw[s] >> 24),
++                    };
++                    seppia::kernels::mma_m16n8k16_f16(
++                        gacc, af1, seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.z),
++                        seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.w));
++                    continue;
++                }
++#endif
+                 const uint32_t af0[4] = {
+                     i4_pair_to_bf16x2(aw[s]), i4_pair_to_bf16x2(bw[s]),
+                     i4_pair_to_bf16x2(aw[s] >> 8), i4_pair_to_bf16x2(bw[s] >> 8),
+diff --git a/src/models/inkling2/kernels/draft/block.cu b/src/models/inkling2/kernels/draft/block.cu
+index 33c3996..2a1345a 100644
+--- a/src/models/inkling2/kernels/draft/block.cu
++++ b/src/models/inkling2/kernels/draft/block.cu
+@@ -398,10 +398,17 @@ __global__ void clear_tok_rows_kernel(const int32_t* __restrict__ ids, int count
+ 
+ // 4-bit offset-binary nibbles masked into BF16 [128..143]; adding -136 yields exact [-8..+7] BF16x2.
+ __device__ __forceinline__ uint32_t i4_pair_to_bf16x2(uint32_t word, int shift) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
++    const uint32_t s = word >> shift;
++    const float lo = static_cast<float>(static_cast<int>(s & 0xFu) - 8);
++    const float hi = static_cast<float>(static_cast<int>((s >> 16) & 0xFu) - 8);
++    return pack_bf16x2(lo, hi);
++#else
+     const uint32_t u = lop3_and_or(word >> shift, 0x000F000Fu, 0x43004300u);
+     uint32_t r;
+     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(u), "r"(0x3F803F80u), "r"(0xC308C308u));
+     return r;
++#endif
+ }
+ 
+ __device__ __forceinline__ void mma_i4_group64(float (&c)[4], uint32_t ax, uint32_t ay,
+diff --git a/src/models/qwen4/moe_host.cpp b/src/models/qwen4/moe_host.cpp
+index b20022d..67c8cbb 100644
+--- a/src/models/qwen4/moe_host.cpp
++++ b/src/models/qwen4/moe_host.cpp
+@@ -25,7 +25,7 @@ std::size_t per_expert(std::size_t layer_bytes, int experts) noexcept {
+ 
+ Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
+           std::size_t resident_bytes, std::size_t budget_bytes,
+-          std::optional<std::size_t> host_request_bytes) {
++          std::optional<std::size_t> host_request_bytes, std::size_t max_pin_bytes) {
+     Plan p;
+     p.experts = experts;
+     p.slots.assign(expert_bytes.size(), experts);
+@@ -40,10 +40,54 @@ Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
+         if (b > 0) per_slot_sum += per_expert(b, experts);
+     }
+     if (per_slot_sum == 0) return p;
++    const int floor_slots = std::clamp(min_slots, 1, experts - 1);
++
++    // When pinning every MoE layer would exceed the host RAM pin budget (e.g. 32 GB Windows WDDM),
++    // back only a tail subset of layers in pinned RAM while keeping the rest 100% resident in VRAM.
++    if (total > max_pin_bytes) {
++        const std::size_t pin_cap =
++            std::min(max_pin_bytes, std::max(target * 3, std::size_t{2} << 30));
++        std::vector<std::size_t> chosen;
++        std::size_t sub_total = 0;
++        std::size_t sub_per_slot = 0;
++        for (std::size_t idx = expert_bytes.size(); idx-- > 0;) {
++            const std::size_t b = expert_bytes[idx];
++            if (b == 0) continue;
++            if (!chosen.empty() && sub_total + b > pin_cap && sub_total >= target) break;
++            if (sub_total + b > max_pin_bytes && !chosen.empty()) break;
++            chosen.push_back(idx);
++            sub_total += b;
++            sub_per_slot += per_expert(b, experts);
++        }
++        if (sub_per_slot == 0) return p;
++        const std::size_t sub_keep = sub_total > target ? sub_total - target : 0;
++        const int uniform = static_cast<int>(
++            std::min<std::size_t>(sub_keep / sub_per_slot, static_cast<std::size_t>(experts - 1)));
++        std::size_t kept = 0;
++        for (const std::size_t i : chosen) {
++            const std::size_t b = expert_bytes[i];
++            const std::size_t slot_bytes = per_expert(b, experts);
++            int s = uniform;
++            if (uniform < floor_slots) {
++                const std::size_t cost = static_cast<std::size_t>(floor_slots) * slot_bytes;
++                s = kept + cost <= sub_keep ? floor_slots : 0;
++            }
++            p.slots[i] = s;
++            const std::size_t pool = static_cast<std::size_t>(s) * slot_bytes;
++            kept += pool;
++            p.host_bytes += b > pool ? b - pool : 0;
++            if (s == 0) {
++                ++p.host_layers;
++            } else {
++                ++p.cache_layers;
++            }
++        }
++        return p;
++    }
++
+     const std::size_t keep = total > target ? total - target : 0;
+     const int uniform = static_cast<int>(
+         std::min<std::size_t>(keep / per_slot_sum, static_cast<std::size_t>(experts - 1)));
+-    const int floor_slots = std::clamp(min_slots, 1, experts - 1);
+ 
+     std::size_t kept = 0;
+     for (std::size_t i = 0; i < expert_bytes.size(); ++i) {
+diff --git a/src/models/qwen4/moe_host.h b/src/models/qwen4/moe_host.h
+index 5983968..8c57d1b 100644
+--- a/src/models/qwen4/moe_host.h
++++ b/src/models/qwen4/moe_host.h
+@@ -38,6 +38,7 @@ constexpr std::size_t reserve_bytes(std::size_t non_expert_bytes, std::size_t kv
+ 
+ Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
+           std::size_t resident_bytes, std::size_t budget_bytes,
+-          std::optional<std::size_t> host_request_bytes);
++          std::optional<std::size_t> host_request_bytes,
++          std::size_t max_pin_bytes = ~std::size_t{0});
+ 
+ }  // namespace seppia::models::qwen4::moe_host
+diff --git a/src/models/qwen4/qwen4_forward.cpp b/src/models/qwen4/qwen4_forward.cpp
+index 6e057ec..a6b2628 100644
+--- a/src/models/qwen4/qwen4_forward.cpp
++++ b/src/models/qwen4/qwen4_forward.cpp
+@@ -117,7 +117,7 @@ Qwen4Runtime::QuantAct Qwen4Runtime::prepare_prefill_act(
+     QuantAct act{};
+     if (x.rows < 64 || x.cols < 256 || (x.cols % 16) != 0) return act;
+     const bool use_fp8 = cfg_.facts.has_fp8;
+-    const bool use_int8 = !use_fp8 && cfg_.facts.cc_major >= 8 && x.rows >= 256;
++    const bool use_int8 = !use_fp8 && cfg_.facts.cc() >= 75 && x.rows >= 256;
+     if (!use_fp8 && !use_int8) return act;
+ 
+     int eligible = 0;
+@@ -248,7 +248,7 @@ void Qwen4Runtime::run_linear_bf16(nn::Ctx& c, const weights::Dense& w,
+         }
+         perf::state().note("fp8_gemm_fallback", "fp8_gemm unsupported; using bf16 linear");
+     } else if (can_prefill_int8_sm86(w, x.rows) && !cfg_.facts.has_fp8 &&
+-               cfg_.facts.cc_major >= 8) {
++               cfg_.facts.cc() >= 75) {
+         auto sc = c.scope();
+         const int m_pad = math::align_up(x.rows, 16);
+         const int n_pad = math::align_up(w.rows, 16);
+@@ -1669,7 +1669,8 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
+         if (req.cancel.is_requested()) {
+             return PrefillResult{nullptr, done, true};
+         }
+-        const int n = std::min(chunk_cap, total - done);
++        int n = std::min(chunk_cap, total - done);
++        if (n > 512 && (n % 16) != 0) n = 512;
+         const int pos0 = req.start_pos + done;
+         ensure_kv_capacity(pos0 + n);
+         const std::span<const int32_t> chunk_toks =
+@@ -1794,6 +1795,11 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
+                                      chunk_toks.end());
+         done += n;
+         state_->cur_pos = pos0 + n;
++#ifdef _WIN32
++        if (done < total) {
++            CUDA_CHECK(cudaStreamSynchronize(c.stream));  // perf-lint-ok: Bound WDDM work per submission to prevent watchdog resets during long prefill.
++        }
++#endif
+     }
+ 
+     if (has_images) {
+diff --git a/src/models/qwen4/qwen4_load.cpp b/src/models/qwen4/qwen4_load.cpp
+index 7f01a11..0b9fb66 100644
+--- a/src/models/qwen4/qwen4_load.cpp
++++ b/src/models/qwen4/qwen4_load.cpp
+@@ -1337,8 +1337,17 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
+         moe_host::reserve_bytes(non_expert_bytes, kv_est_bytes(ctx_est), cfg.enable_spec);
+ 
+     const int min_slots = std::min(experts, kernels::moe::k_max_decode_m * model.top_k);
++    const std::size_t pin_limit = os::host_pin_limit_bytes();
++    const std::size_t avail_ram = os::ram_available_bytes();
++    const std::size_t pin_headroom = os::host_pin_headroom_bytes();
++    const std::size_t usable_ram = avail_ram > pin_headroom ? avail_ram - pin_headroom : 0;
++    const std::size_t pin_cap_lim =
++        pin_limit > (std::size_t{2} << 30) ? pin_limit - (std::size_t{2} << 30) : pin_limit;
++    const std::size_t max_pin_bytes =
++        std::min(pin_cap_lim, usable_ram > (std::size_t{1} << 30) ? usable_ram - (std::size_t{1} << 30)
++                                                                  : usable_ram);
+     moe_host::Plan p = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
+-                                      cfg.vram_budget_bytes, cfg.moe_host_bytes);
++                                      cfg.vram_budget_bytes, cfg.moe_host_bytes, max_pin_bytes);
+     bool elastic_full = false;
+     if (kv_grow_active && p.cache_layers == 0 && p.host_layers == 0 &&
+         !cfg.moe_host_bytes.has_value()) {

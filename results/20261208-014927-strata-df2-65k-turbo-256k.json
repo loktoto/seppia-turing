@@ -1,0 +1,74 @@
+{
+  "label": "strata-df2-65k-turbo-256k",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796665751,
+        "owned_by": "strata",
+        "status": {
+          "value": "loaded"
+        },
+        "max_model_len": 262144,
+        "context_length": 262144,
+        "max_context_length": 262144,
+        "limit": {
+          "context": 262144,
+          "output": 262136
+        },
+        "meta": {
+          "n_ctx": 262144,
+          "llamaswap": {
+            "max_output_tokens": 262136
+          }
+        },
+        "architecture": {
+          "input_modalities": [
+            "text"
+          ],
+          "output_modalities": [
+            "text"
+          ]
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 260976,
+        "completion_tokens": 128,
+        "total_tokens": 261104,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 260976,
+        "prompt_ms": 162473.4,
+        "prompt_per_token_ms": 0.623,
+        "prompt_per_second": 1606.3,
+        "predicted_n": 128,
+        "predicted_ms": 1673.0,
+        "predicted_per_token_ms": 13.07,
+        "predicted_per_second": 76.5,
+        "draft_n": 149,
+        "draft_n_accepted": 65
+      },
+      "first_token_seconds": 162.7770540000056,
+      "total_seconds": 164.4376498000056,
+      "streamed_decode_tps": 76.54311984380897,
+      "end_to_end_output_tps": 0.7784105413552052,
+      "output": "The archive verification code is **VIOLET-783154**.\n\n---\n\n**How a Warehouse Can Check Incoming Shipments**\n\nA warehouse can establish a robust incoming shipment verification process by combining documentation review, physical inspection, and digital record-keeping. First, upon arrival, staff should cross-reference the delivery manifest against the purchase order to confirm that the correct goods, quantities, and destinations match what was expected. Any discrepancies\u2014such as shortfalls, damaged goods, or incorrect items\u2014should be flagged immediately and documented with photographs.\n\nNext, a physical inspection of the cargo is essential. This includes checking for visible",
+      "recall": true,
+      "length_ok": true
+    }
+  ],
+  "median_streamed_decode_tps": 76.54311984380897
+}

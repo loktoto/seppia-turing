@@ -1,0 +1,63 @@
+{
+  "context": 262144,
+  "settings": {
+    "cpuExpertLayers": 13,
+    "mtp": 0,
+    "cacheK": "q8_0",
+    "cacheV": "q4_0",
+    "microBatch": 256,
+    "threads": 8
+  },
+  "build": "b13045-330e9e899",
+  "results": [
+    {
+      "seconds": 65.875,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 49,
+        "prompt_ms": 57744.263,
+        "prompt_per_token_ms": 1178.4543469387754,
+        "prompt_per_second": 0.8485691470337062,
+        "predicted_n": 192,
+        "predicted_ms": 8113.004,
+        "predicted_per_token_ms": 42.47646073298429,
+        "predicted_per_second": 23.542451106889633
+      },
+      "output": "# How Hash Tables Handle Collisions\n\n## The Problem: Collisions\n\nImagine you're building a hash table with **5 slots** (indices 0\u20134). You want to store the following key-value pairs:\n\n```\n(\"apple\", 3)\n(\"banana\", 7)\n(\"cherry\", 12)\n```\n\nYou use a simple hash function: `hash(key) = sum of ASCII values % 5`\n\n- `hash(\"apple\")` \u2192 maps to **slot 2**\n- `hash(\"banana\")` \u2192 maps to **slot 2**\n- `hash(\"cherry\")` \u2192 maps to **slot 2**\n\nAll three keys land in the same slot. This is a **collision**. Since a hash table can't store two different values in the same slot, we need a strategy to deal with this.\n\n---\n\n## Strategy 1: Chaining\n\n",
+      "end_to_end_output_tps": 2.91
+    },
+    {
+      "seconds": 4.625,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 43,
+        "prompt_ms": 340.916,
+        "prompt_per_token_ms": 7.9282790697674415,
+        "prompt_per_second": 126.1307770829178,
+        "predicted_n": 192,
+        "predicted_ms": 4278.741,
+        "predicted_per_token_ms": 22.401785340314134,
+        "predicted_per_second": 44.63929927050971
+      },
+      "output": "# LRU Cache Implementation in Python\n\n## LRU Cache (`lru_cache.py`)\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations run in O(1) time using a combination of\na dictionary (for O(1) lookups) and a doubly-linked list (for O(1) reordering).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\n# Type variables for generic key and value types\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass Node(Generic[K, V]):\n    \"\"\"A node in the doubly-linked list used by the LRU cache.\n\n    Each node stores a key-value pair and pointers to its predecessor\n",
+      "end_to_end_output_tps": 41.51
+    },
+    {
+      "seconds": 4.687,
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 42,
+        "prompt_ms": 357.452,
+        "prompt_per_token_ms": 8.510761904761905,
+        "prompt_per_second": 117.49829347716616,
+        "predicted_n": 192,
+        "predicted_ms": 4319.602,
+        "predicted_per_token_ms": 22.61571727748691,
+        "predicted_per_second": 44.21703666217397
+      },
+      "output": "# The Signal Keeper\n\nMaren had been maintaining the Kilbrannan railway for eleven years, and the rain had never once surprised her. What surprised her was the woman standing on the wrong side of the level crossing at Dunmore, soaked through a canvas coat, waving with desperate urgency.\n\nMaren pulled the brake. The rails screamed beneath her wheels\u2014short, sharp, angry\u2014and the little diesel shuddered to a halt thirty meters from the crossing gate. She stepped down into water that reached her ankles.\n\n\"You can't be here,\" she said. \"There's no pedestrian path.\"\n\nThe woman's face was gaunt, salt-colored hair plastered to her skull. \"The northern viaduct,\" she gasped. \"The second pier\u2014it's shifting. I watched it shift. My father built that line.\"\n\nMaren knew Eilidh's family. Everyone on Kilbrannan knew who built things.",
+      "end_to_end_output_tps": 40.96
+    }
+  ],
+  "median_decode_tps": 44.21703666217397
+}

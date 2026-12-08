@@ -1,0 +1,270 @@
+{
+  "label": "ninfer-dev-p128-rk4-dflash2-6",
+  "models": {
+    "data": [
+      {
+        "architecture": {
+          "input_modalities": [
+            "text"
+          ],
+          "output_modalities": [
+            "text"
+          ]
+        },
+        "context_length": 262144,
+        "context_window": 262144,
+        "created": 1796659588,
+        "id": "qwen4-35b-a3b",
+        "max_model_len": 262144,
+        "meta": {
+          "ftype": "bf16+fp32+gguf_iq4_xs+gguf_q4_k+gguf_q5_k+gguf_q6_k+gguf_q8_0+int32",
+          "n_ctx": 262144,
+          "n_ctx_train": 1048576,
+          "n_embd": 2048,
+          "n_params": 36559961216,
+          "n_vocab": 248320,
+          "size": 21263947776
+        },
+        "modalities": {
+          "vision": false
+        },
+        "object": "model",
+        "owned_by": "ninfer",
+        "status": {
+          "args": [
+            "--ngram-table",
+            "D:\\AI\\LLM\\Qwen4-256K\\data\\table.ninfer",
+            "--model-id",
+            "qwen4-35b-a3b",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8090",
+            "--max-context",
+            "262144",
+            "--max-concurrency",
+            "1",
+            "--no-thinking",
+            "--kv-dtype",
+            "rk4v4",
+            "--kv-resident",
+            "16384",
+            "--prefill-chunk",
+            "128",
+            "--ngram-residency",
+            "disk",
+            "--spec",
+            "dflash2",
+            "--draft-tokens",
+            "6",
+            "--draft-min-p",
+            "0.6",
+            "--ngram-io",
+            "mmap",
+            "--ngram-ram-mib",
+            "4096",
+            "--fast-prefill-kernel",
+            "--prefill-cublas",
+            "--gdn-state-fp16",
+            "--device-state-slots",
+            "0",
+            "--host-kv-mib",
+            "1024",
+            "--cuda-graph"
+          ],
+          "value": "loaded"
+        }
+      }
+    ],
+    "object": "list"
+  },
+  "results": [
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 49,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 241
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 372,
+        "draft_n_accepted": 128,
+        "predicted_ms": 1391.9667,
+        "predicted_n": 192,
+        "predicted_per_second": 137.21592621432683,
+        "predicted_per_token_ms": 7.287783769633507,
+        "prompt_ms": 186.5574,
+        "prompt_n": 49,
+        "prompt_per_second": 262.6537462464635,
+        "prompt_per_token_ms": 3.8072938775510203
+      },
+      "first_token_seconds": 0.20839519999572076,
+      "total_seconds": 1.6006225000019185,
+      "streamed_decode_tps": 137.21731616480935,
+      "end_to_end_output_tps": 119.95333065714738,
+      "output": "# How Hash Tables Handle Collisions\n\n## The Problem: Collisions Happen\n\nImagine you're building a hash table with **5 slots** to store the names `\"apple\"`, `\"banana\"`, and `\"cherry\"`. Your hash function converts each string into an index by summing the ASCII values of its characters and taking the modulo of the table size.\n\nLet's say your hash function produces these results:\n\n- `hash(\"apple\") % 5 = 2`\n- `hash(\"banana\") % 5 = 2` \u2190 **collision!**\n- `hash(\"cherry\") % 5 = 4`\n\nBoth `\"apple\"` and `\"banana\"` want slot 2. This is called a **collision**, and it's inevitable because there are infinitely many possible keys but only a finite number of slots. No matter how clever your hash function is, collisions will happen. Here are two common strategies for resolving"
+    },
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 235
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 396,
+        "draft_n_accepted": 125,
+        "predicted_ms": 1450.8152,
+        "predicted_n": 192,
+        "predicted_per_second": 131.65012332376998,
+        "predicted_per_token_ms": 7.5958910994764395,
+        "prompt_ms": 186.274,
+        "prompt_n": 43,
+        "prompt_per_second": 230.84273704328032,
+        "prompt_per_token_ms": 4.331953488372093
+      },
+      "first_token_seconds": 0.2103715999983251,
+      "total_seconds": 1.6619662000011886,
+      "streamed_decode_tps": 131.64653910549097,
+      "end_to_end_output_tps": 115.52581514585717,
+      "output": "# LRU Cache Implementation in Python\n\n## Overview\n\nAn LRU (Least Recently Used) cache evicts the least recently used item when it exceeds capacity. This implementation uses a **doubly linked list** and a **hash map** to achieve **O(1)** time complexity for both `get` and `put` operations.\n\n```\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502  Hash Map:  key \u2192 Node (for O(1) lookup)           \u2502\n\u2502                                                     \u2502\n\u2502  Doubly Linked List (maintains usage order):        \u2502\n\u2502  HEAD \u2194 [Most Recent] \u2194 ... \u2194 [Least Recent] \u2194 TAIL\u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n```\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nUses a combination of an OrderedDict-like structure backed by a doubly linked\n"
+    },
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 42,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 234
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 744,
+        "draft_n_accepted": 67,
+        "predicted_ms": 2292.6661,
+        "predicted_n": 192,
+        "predicted_per_second": 83.30912207407786,
+        "predicted_per_token_ms": 12.003487434554973,
+        "prompt_ms": 186.10070000000002,
+        "prompt_n": 42,
+        "prompt_per_second": 225.68426663628884,
+        "prompt_per_token_ms": 4.430969047619048
+      },
+      "first_token_seconds": 0.18731240001216065,
+      "total_seconds": 2.4806102000002284,
+      "streamed_decode_tps": 83.30850797979208,
+      "end_to_end_output_tps": 77.40031061711441,
+      "output": "# The Gauge of Green\n\nMaren had been a railway engineer for eleven years when they finally sent her to Eilean Crois\u2014two miles of track on a Scottish island so small it didn't appear on most maps. The brief was simple: the line between the harbor and the peat cutting shed had buckled after a wet winter, and the island council wanted it operational before the autumn ferry schedule changed.\n\nShe arrived in September. Rain needed no introduction.\n\nThe rails had sunk into a cushion of sphagnum where water pooled beneath the sleepers like a held breath. Maren knelt between the third and fourth tie, pressing her palm flat against the sodden ground. It gave slightly, a slow rebound, as if the island were breathing under her. She noted the depth of the ballast failure, photographed the fishplate joints, and walked the full length of track twice before setting up her tent behind the signal box.\n\n"
+    },
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 49,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 241
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 372,
+        "draft_n_accepted": 128,
+        "predicted_ms": 1363.4863,
+        "predicted_n": 192,
+        "predicted_per_second": 140.0820822328761,
+        "predicted_per_token_ms": 7.138671727748691,
+        "prompt_ms": 191.8503,
+        "prompt_n": 49,
+        "prompt_per_second": 255.40747134614853,
+        "prompt_per_token_ms": 3.9153122448979594
+      },
+      "first_token_seconds": 0.20700740000756923,
+      "total_seconds": 1.5706899000069825,
+      "streamed_decode_tps": 140.08482539664377,
+      "end_to_end_output_tps": 122.23927842099606,
+      "output": "# How Hash Tables Handle Collisions\n\n## The Problem: Collisions Happen\n\nImagine you're building a hash table with **5 slots** to store the names `\"apple\"`, `\"banana\"`, and `\"cherry\"`. Your hash function converts each string into an index by summing the ASCII values of its characters and taking the modulo of the table size.\n\nLet's say your hash function produces these results:\n\n- `hash(\"apple\") % 5 = 2`\n- `hash(\"banana\") % 5 = 2` \u2190 **collision!**\n- `hash(\"cherry\") % 5 = 4`\n\nBoth `\"apple\"` and `\"banana\"` want slot 2. This is called a **collision**, and it's inevitable because there are infinitely many possible keys but only a finite number of slots. No matter how clever your hash function is, collisions will happen. Here are two common strategies for resolving"
+    },
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 43,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 235
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 396,
+        "draft_n_accepted": 125,
+        "predicted_ms": 1416.5752,
+        "predicted_n": 192,
+        "predicted_per_second": 134.832234815349,
+        "predicted_per_token_ms": 7.416624083769634,
+        "prompt_ms": 180.3297,
+        "prompt_n": 43,
+        "prompt_per_second": 238.45212408161274,
+        "prompt_per_token_ms": 4.1937139534883725
+      },
+      "first_token_seconds": 0.18141839999589138,
+      "total_seconds": 1.5983721999946283,
+      "streamed_decode_tps": 134.83403377625393,
+      "end_to_end_output_tps": 120.12220933312358,
+      "output": "# LRU Cache Implementation in Python\n\n## Overview\n\nAn LRU (Least Recently Used) cache evicts the least recently used item when it exceeds capacity. This implementation uses a **doubly linked list** and a **hash map** to achieve **O(1)** time complexity for both `get` and `put` operations.\n\n```\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502  Hash Map:  key \u2192 Node (for O(1) lookup)           \u2502\n\u2502                                                     \u2502\n\u2502  Doubly Linked List (maintains usage order):        \u2502\n\u2502  HEAD \u2194 [Most Recent] \u2194 ... \u2194 [Least Recent] \u2194 TAIL\u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n```\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nUses a combination of an OrderedDict-like structure backed by a doubly linked\n"
+    },
+    {
+      "usage": {
+        "completion_tokens": 192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 42,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 234
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "draft_n": 744,
+        "draft_n_accepted": 67,
+        "predicted_ms": 2251.8956000000003,
+        "predicted_n": 192,
+        "predicted_per_second": 84.81743114556464,
+        "predicted_per_token_ms": 11.79002931937173,
+        "prompt_ms": 174.5378,
+        "prompt_n": 42,
+        "prompt_per_second": 240.63555287164155,
+        "prompt_per_token_ms": 4.155661904761905
+      },
+      "first_token_seconds": 0.17567959999723826,
+      "total_seconds": 2.428038199999719,
+      "streamed_decode_tps": 84.81670421915241,
+      "end_to_end_output_tps": 79.07618586891353,
+      "output": "# The Gauge of Green\n\nMaren had been a railway engineer for eleven years when they finally sent her to Eilean Crois\u2014two miles of track on a Scottish island so small it didn't appear on most maps. The brief was simple: the line between the harbor and the peat cutting shed had buckled after a wet winter, and the island council wanted it operational before the autumn ferry schedule changed.\n\nShe arrived in September. Rain needed no introduction.\n\nThe rails had sunk into a cushion of sphagnum where water pooled beneath the sleepers like a held breath. Maren knelt between the third and fourth tie, pressing her palm flat against the sodden ground. It gave slightly, a slow rebound, as if the island were breathing under her. She noted the depth of the ballast failure, photographed the fishplate joints, and walked the full length of track twice before setting up her tent behind the signal box.\n\n"
+    }
+  ],
+  "median_streamed_decode_tps": 133.24028644087247
+}

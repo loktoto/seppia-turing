@@ -14,3 +14,16 @@ work/
 results/*/*.log
 results/S0-01/ingine_draft_shortlist.bin
 .env
+
+# Turing harness
+harness/active.json
+harness/*.log
+harness/seppia-qcache/
+seppia-qcache/
+seppia-sm75/
+build-*.log
+*.exe
+draft/
+tokenizer/
+data/
+

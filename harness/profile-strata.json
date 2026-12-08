@@ -1,0 +1,25 @@
+{
+  "engine": "strata",
+  "kv": "int8",
+  "resident": 16384,
+  "prefill": 4096,
+  "reserve": 256,
+  "draft": 0,
+  "io": "mmap",
+  "env": {
+    "STRATA_BF16_TC": "1",
+    "STRATA_PF_FUSED_SM75": "1",
+    "STRATA_PA_V2T": "1"
+  },
+  "raw_extra": [
+    "--expert-cache", "10240",
+    "--spec", "8",
+    "--draft", "dflash2",
+    "--draft-fallback", "none",
+    "--draft-model", "REPLACE_ME/data/dflash2-q4.pack",
+    "--mtp-draft-vocab", "REPLACE_ME/data/draft_vocab_65k.bin",
+    "--draft-tap", "block-input",
+    "--draft-cap", "8",
+    "--draft-conf", "0.25"
+  ]
+}

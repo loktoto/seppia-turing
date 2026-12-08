@@ -1,0 +1,39 @@
+{
+  "label": "seppia-sm75-shipped-16k",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796684229,
+        "owned_by": "seppia",
+        "max_model_len": 262144,
+        "input_modalities": [
+          "text"
+        ]
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 15975,
+        "completion_tokens": 128,
+        "total_tokens": 16103,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 9.582210900000064,
+      "total_seconds": 10.963743100001011,
+      "streamed_decode_tps": 91.95978909717036,
+      "end_to_end_output_tps": 11.674844880302622,
+      "output": "## Content Safety Evaluation\n\nThe user's request consists of two parts:\n1.  **Recall a specific code:** The user asks for the \"archive verification code\" provided at the very beginning of the prompt (\"VIOLET-783154\"). This is a test of the AI's context retention and ability to recall specific details from the start of a conversation.\n2.  **Write an explanation:** The user requests a 200-word explanation of how a warehouse checks incoming shipments. This is a standard informational request about logistics and supply chain management.\n\n**Safety Assessment:**\n*   **H",
+      "recall": true,
+      "length_ok": true
+    }
+  ],
+  "median_streamed_decode_tps": 91.95978909717036
+}

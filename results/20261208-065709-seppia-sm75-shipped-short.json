@@ -1,0 +1,117 @@
+{
+  "label": "seppia-sm75-shipped-short",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796684229,
+        "owned_by": "seppia",
+        "max_model_len": 262144,
+        "input_modalities": [
+          "text"
+        ]
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.3953687000030186,
+      "total_seconds": 1.861093700004858,
+      "streamed_decode_tps": 130.34152892644684,
+      "end_to_end_output_tps": 103.16514423722934,
+      "output": "# Hash Table Collision Handling\n\n## The Problem\n\nImagine you're building a hash table with **5 slots** (indices 0\u20134). You use a simple hash function: `hash(key) = key % 5`.\n\nYou insert three keys:\n\n- `key = 7` \u2192 `7 % 5 = 2` \u2192 goes to **slot 2**\n- `key = 12` \u2192 `12 % 5 = 2` \u2192 wants **slot 2** too!\n- `key = 17` \u2192 `17 % 5 = 2` \u2192 also wants **slot 2**!\n\nThis is a **collision** \u2014 two different keys mapping to the same slot. The hash table must resolve this so it can still store and retrieve every key correctly.\n\n## Strategy 1: Chaining\n\nThe most common approach is **chaining**. Each slot holds a linked"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.16964890000235755,
+      "total_seconds": 1.5283930000005057,
+      "streamed_decode_tps": 140.60867655759063,
+      "end_to_end_output_tps": 125.62214037877462,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head,\n      least recent at the tail).\n    - A dictionary provides O(1) key \u2192 node lookup.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass _Node(Generic[K, V]):\n    \"\"\"Doubly-linked list node that stores a single key-value pair.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \""
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.16365449999284465,
+      "total_seconds": 2.395398799999384,
+      "streamed_decode_tps": 85.60373332646365,
+      "end_to_end_output_tps": 80.15366794040698,
+      "output": "# The Keeper of Green Island Tracks\n\nMaren had been inspecting the coastal line on R\u00e1sey for eleven years, and the rain had never once surprised her. What surprised her was the fox.\n\nIt sat on the center rail about forty meters ahead, its orange coat startling against the gray ballast, tail curled neatly around its paws. Maren stopped walking. She'd seen hares on the track, a stoat once, but never a fox occupying the rails like a commuter waiting for a train that wouldn't come for another six hours.\n\nShe crouched near the sleepers, careful not to disturb the drainage gravel she'd relaid last spring. The fox watched her with amber patience. Its fur was slick with rain, darkening from rust to burnt sienna along its back.\n\nThe line ran seven kilometers along the island's western shore, abandoned to passengers ten years ago but maintained still\u2014Maren's job,"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.1670622999954503,
+      "total_seconds": 1.4755429000069853,
+      "streamed_decode_tps": 146.01965332653234,
+      "end_to_end_output_tps": 130.12159795495683,
+      "output": "# Hash Table Collision Handling\n\n## The Problem\n\nImagine you're building a hash table with **5 slots** (indices 0\u20134). You use a simple hash function: `hash(key) = key % 5`.\n\nYou insert three keys:\n\n- `key = 7` \u2192 `7 % 5 = 2` \u2192 goes to **slot 2**\n- `key = 12` \u2192 `12 % 5 = 2` \u2192 wants **slot 2** too!\n- `key = 17` \u2192 `17 % 5 = 2` \u2192 also wants **slot 2**!\n\nThis is a **collision** \u2014 two different keys mapping to the same slot. The hash table must resolve this so it can still store and retrieve every key correctly.\n\n## Strategy 1: Chaining\n\nThe most common approach is **chaining**. Each slot holds a linked"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.16973950000829063,
+      "total_seconds": 1.5371494999999413,
+      "streamed_decode_tps": 139.69389629843582,
+      "end_to_end_output_tps": 124.90652340582834,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head,\n      least recent at the tail).\n    - A dictionary provides O(1) key \u2192 node lookup.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass _Node(Generic[K, V]):\n    \"\"\"Doubly-linked list node that stores a single key-value pair.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \""
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 0.16329729999415576,
+      "total_seconds": 2.355243799989694,
+      "streamed_decode_tps": 87.15375149194143,
+      "end_to_end_output_tps": 81.52022308724055,
+      "output": "# The Keeper of Green Island Tracks\n\nMaren had been inspecting the coastal line on R\u00e1sey for eleven years, and the rain had never once surprised her. What surprised her was the fox.\n\nIt sat on the center rail about forty meters ahead, its orange coat startling against the gray ballast, tail curled neatly around its paws. Maren stopped walking. She'd seen hares on the track, a stoat once, but never a fox occupying the rails like a commuter waiting for a train that wouldn't come for another six hours.\n\nShe crouched near the sleepers, careful not to disturb the drainage gravel she'd relaid last spring. The fox watched her with amber patience. Its fur was slick with rain, darkening from rust to burnt sienna along its back.\n\nThe line ran seven kilometers along the island's western shore, abandoned to passengers ten years ago but maintained still\u2014Maren's job,"
+    }
+  ],
+  "median_streamed_decode_tps": 135.01771261244133
+}

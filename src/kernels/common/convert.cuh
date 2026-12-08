@@ -112,11 +112,19 @@ __device__ __forceinline__ uint32_t f32x4_to_i8x4(float a, float b, float c, flo
 
 // Sign-magnitude INT8 bytes masked into BF16 subnormals (|q|*2^-133); FMA by 2^127 (+ -0.0) yields exact q*2^-6.
 __device__ __forceinline__ uint32_t i8_sm_lo_to_bf16x2(uint32_t word) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    const uint32_t lo16 = word & 0x807Fu;
+    const uint32_t hi16 = (word >> 16) & 0x807Fu;
+    const float f0 = (lo16 & 0x8000u ? -1.0f : 1.0f) * static_cast<float>(lo16 & 0x7Fu) * 0.015625f;
+    const float f1 = (hi16 & 0x8000u ? -1.0f : 1.0f) * static_cast<float>(hi16 & 0x7Fu) * 0.015625f;
+    return pack_bf16x2(f0, f1);
+#else
     uint32_t r;
     asm("fma.rn.bf16x2 %0, %1, %2, %3;"
         : "=r"(r)
         : "r"(word & 0x807F807Fu), "r"(0x7F007F00u), "r"(0x80008000u));
     return r;
+#endif
 }
 
 __device__ __forceinline__ uint32_t i8_sm_hi_to_bf16x2(uint32_t word) {

@@ -1,0 +1,227 @@
+{
+  "label": "strata-int8-mtp3-mmap",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796657224,
+        "owned_by": "strata",
+        "status": {
+          "value": "loaded"
+        },
+        "max_model_len": 262144,
+        "context_length": 262144,
+        "max_context_length": 262144,
+        "limit": {
+          "context": 262144,
+          "output": 262136
+        },
+        "meta": {
+          "n_ctx": 262144,
+          "llamaswap": {
+            "max_output_tokens": 262136
+          }
+        },
+        "architecture": {
+          "input_modalities": [
+            "text"
+          ],
+          "output_modalities": [
+            "text"
+          ]
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 49,
+        "prompt_ms": 273.4,
+        "prompt_per_token_ms": 5.58,
+        "prompt_per_second": 179.2,
+        "predicted_n": 192,
+        "predicted_ms": 1798.1,
+        "predicted_per_token_ms": 9.365,
+        "predicted_per_second": 106.8,
+        "draft_n": 152,
+        "draft_n_accepted": 114
+      },
+      "first_token_seconds": 0.29671130000497214,
+      "total_seconds": 2.081189500007895,
+      "streamed_decode_tps": 107.05068306141752,
+      "end_to_end_output_tps": 92.2549340169512,
+      "output": "# How Hash Tables Handle Collisions\n\n## The Problem: Collisions\n\nImagine you're building a hash table with **10 slots** (indices 0\u20139). You use a simple hash function: `hash(key) = key % 10`.\n\nYou insert three keys:\n\n- `key = 5` \u2192 `5 % 10 = 5` \u2192 goes to **slot 5**\n- `key = 15` \u2192 `15 % 10 = 5` \u2192 wants **slot 5**\n- `key = 25` \u2192 `25 % 10 = 5` \u2192 wants **slot 5**\n\nAll three keys map to the same slot. This is a **collision**, and it's unavoidable because you have more possible keys than slots. The question is: *what do you do about it?*\n\n## Strategy 1: Chaining\n\n"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 43,
+        "prompt_ms": 236.7,
+        "prompt_per_token_ms": 5.505,
+        "prompt_per_second": 181.7,
+        "predicted_n": 192,
+        "predicted_ms": 1554.9,
+        "predicted_per_token_ms": 8.098,
+        "predicted_per_second": 123.5,
+        "draft_n": 137,
+        "draft_n_accepted": 117
+      },
+      "first_token_seconds": 0.26207009999779984,
+      "total_seconds": 1.8064031999965664,
+      "streamed_decode_tps": 123.74115242618288,
+      "end_to_end_output_tps": 106.28856281939987,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head).\n    - A dictionary provides O(1) key \u2192 node lookup.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass Node(Generic[K, V]):\n    \"\"\"A node in the doubly-linked list used by the LRU cache.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__("
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 42,
+        "prompt_ms": 234.2,
+        "prompt_per_token_ms": 5.576,
+        "prompt_per_second": 179.3,
+        "predicted_n": 192,
+        "predicted_ms": 2321.1,
+        "predicted_per_token_ms": 12.089,
+        "predicted_per_second": 82.7,
+        "draft_n": 134,
+        "draft_n_accepted": 68
+      },
+      "first_token_seconds": 0.26274829999601934,
+      "total_seconds": 2.5714756999950623,
+      "streamed_decode_tps": 82.76053797310247,
+      "end_to_end_output_tps": 74.6652982178166,
+      "output": "# The Keeper of Green Island Tracks\n\nMaren had been inspecting the coastal line on R\u00e1soy for eleven years, and the rain still surprised her each morning. Not the fact of it\u2014the island received eighty inches annually, and she'd long since accepted a permanent dampness in her wool layers\u2014but the particular quality of each downpour. Today it fell in warm, vertical sheets that turned the far cliffs into pencil sketches half-erased.\n\nShe walked the track bed between stations, boots finding the familiar rhythm of ties and ballast. Her purpose was routine: assess drainage culverts damaged during the winter storms, note rail corrosion near the sea cliffs where salt spray ate at the steel. But her mind kept returning to the trestle bridge at Havik, where she'd heard the timbers groaning under the weight of the single daily service.\n\nThe bridge crossed a narrow inlet, its oak piles two centuries old, sustained by generations"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 44
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 44,
+        "prompt_n": 5,
+        "prompt_ms": 96.8,
+        "prompt_per_token_ms": 19.36,
+        "prompt_per_second": 51.7,
+        "predicted_n": 192,
+        "predicted_ms": 1666.7,
+        "predicted_per_token_ms": 8.681,
+        "predicted_per_second": 115.2,
+        "draft_n": 142,
+        "draft_n_accepted": 113
+      },
+      "first_token_seconds": 0.11358819999441039,
+      "total_seconds": 1.7685479999927338,
+      "streamed_decode_tps": 115.51405113545788,
+      "end_to_end_output_tps": 108.5636352537725,
+      "output": "# Hash Table Collision Handling\n\n## The Problem\n\nImagine you're building a hash table with only **5 slots** (indices 0\u20134). You want to store the following key-value pairs:\n\n```\n(\"apple\", 3)\n(\"grape\", 7)\n(\"banana\", 12)\n```\n\nYour hash function works like this:\n\n```\nhash(key) = sum of character ASCII values % table_size\n```\n\nLet's compute the hashes:\n\n- `\"apple\"` \u2192 (97+112+112+108+101) % 5 = 530 % 5 = **0**\n- `\"grape\"` \u2192 (103+114+97+112+101) % 5 = 527 % 5 = **2**\n- `\"banana\"` \u2192 (98+"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 38
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 38,
+        "prompt_n": 5,
+        "prompt_ms": 81.5,
+        "prompt_per_token_ms": 16.3,
+        "prompt_per_second": 61.3,
+        "predicted_n": 192,
+        "predicted_ms": 1582.5,
+        "predicted_per_token_ms": 8.242,
+        "predicted_per_second": 121.3,
+        "draft_n": 138,
+        "draft_n_accepted": 116
+      },
+      "first_token_seconds": 0.12593549999292009,
+      "total_seconds": 1.6922013000003062,
+      "streamed_decode_tps": 122.11781184821149,
+      "end_to_end_output_tps": 113.46167858396353,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head).\n    - A hash map provides O(1) key \u2192 node lookup.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass Node(Generic[K, V]):\n    \"\"\"A node in the doubly-linked list used by the LRU cache.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 37
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 37,
+        "prompt_n": 5,
+        "prompt_ms": 82.7,
+        "prompt_per_token_ms": 16.54,
+        "prompt_per_second": 60.5,
+        "predicted_n": 192,
+        "predicted_ms": 2301.8,
+        "predicted_per_token_ms": 11.989,
+        "predicted_per_second": 83.4,
+        "draft_n": 149,
+        "draft_n_accepted": 71
+      },
+      "first_token_seconds": 0.10124079999513924,
+      "total_seconds": 2.3903900000004796,
+      "streamed_decode_tps": 83.4704623381953,
+      "end_to_end_output_tps": 80.32162115803759,
+      "output": "# The Keeper of Green Island Tracks\n\nMaren had been inspecting the coastal line on R\u00e6lingen for eleven years, and the rain never bored her. It fell sideways most days, carrying salt from the sea cliffs on the western end, and by the time it reached the inland tunnels it had softened to a warm mist that left everything glistening\u2014rails, moss, the dark bark of birches leaning over the embankment.\n\nShe walked the track bed each Tuesday. Not because regulations demanded it, but because she wanted to feel the ballast shift under her boots and run her hand along the rail joint to check for the minute expansions that heat and moisture caused. The island's railway was short\u2014nine kilometers from the ferry dock to the fishing village at the northern shore\u2014but it crossed varied terrain: sea walls, forest cuttings, two low tunnels bored through granite, and a wooden trestle over a ravine where the stream roared"
+    }
+  ],
+  "median_streamed_decode_tps": 111.2823670984377
+}

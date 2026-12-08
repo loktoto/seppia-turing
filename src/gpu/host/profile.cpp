@@ -21,8 +21,9 @@ constexpr std::size_t slide_bias_1024_bytes(const ModelConfig& model) noexcept {
 }
 
 bool matches_rtx_3090(const Facts& f) noexcept {
-    return f.cc() == 86 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib &&
-           f.sms >= 78 && f.sms <= 86;
+    return (f.cc() == 86 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib &&
+            f.sms >= 78 && f.sms <= 86) ||
+           (f.cc() == 75 && f.vram_bytes >= 20 * k_gib && f.vram_bytes <= 28 * k_gib);
 }
 
 bool matches_rtx_4090(const Facts& f) noexcept {

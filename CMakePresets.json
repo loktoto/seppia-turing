@@ -18,6 +18,19 @@
       }
     },
     {
+      "name": "sm75",
+      "displayName": "RTX 2080 Ti / Turing (sm_75), CLI only",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/sm75",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "SEPPIA_ENABLE_CUDA": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "75",
+        "SEPPIA_BUILD_TESTS": "OFF",
+        "SEPPIA_BUILD_CLI": "ON"
+      }
+    },
+    {
       "name": "dev",
       "displayName": "RTX 3090 + RTX 4090 + RTX 5090 (sm_86, sm_89, sm_120) with tests",
       "generator": "Ninja",
@@ -84,6 +97,10 @@
     {
       "name": "dev",
       "configurePreset": "dev"
+    },
+    {
+      "name": "sm75",
+      "configurePreset": "sm75"
     },
     {
       "name": "sm86",

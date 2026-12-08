@@ -1,0 +1,2 @@
+psutil>=5.9
+tokenizers>=0.15

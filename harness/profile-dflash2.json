@@ -1,0 +1,27 @@
+{
+  "engine": "ninfer",
+  "file": "qwen4-dflash2.ninfer",
+  "kv": "rk4v4",
+  "resident": 16384,
+  "prefill": 128,
+  "spec": "dflash2",
+  "draft": 6,
+  "floor": 0.6,
+  "ngram_residency": "disk",
+  "extra": [
+    "--ngram-io",
+    "mmap",
+    "--ngram-ram-mib",
+    "2048",
+    "--fast-prefill-kernel",
+    "--prefill-cublas",
+    "--gdn-state-fp16",
+    "--device-state-slots",
+    "0",
+    "--host-kv-mib",
+    "256",
+    "--cuda-graph",
+    "--cuda-backend",
+    "13"
+  ]
+}

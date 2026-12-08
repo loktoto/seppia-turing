@@ -1,0 +1,227 @@
+{
+  "label": "strata-df2-65k-turbo-short",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796665751,
+        "owned_by": "strata",
+        "status": {
+          "value": "loaded"
+        },
+        "max_model_len": 262144,
+        "context_length": 262144,
+        "max_context_length": 262144,
+        "limit": {
+          "context": 262144,
+          "output": 262136
+        },
+        "meta": {
+          "n_ctx": 262144,
+          "llamaswap": {
+            "max_output_tokens": 262136
+          }
+        },
+        "architecture": {
+          "input_modalities": [
+            "text"
+          ],
+          "output_modalities": [
+            "text"
+          ]
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 49,
+        "prompt_ms": 286.0,
+        "prompt_per_token_ms": 5.837,
+        "prompt_per_second": 171.3,
+        "predicted_n": 192,
+        "predicted_ms": 1715.6,
+        "predicted_per_token_ms": 8.935,
+        "predicted_per_second": 111.9,
+        "draft_n": 227,
+        "draft_n_accepted": 132
+      },
+      "first_token_seconds": 0.3184592000034172,
+      "total_seconds": 2.020883600009256,
+      "streamed_decode_tps": 112.31804990448448,
+      "end_to_end_output_tps": 95.00794602871764,
+      "output": "# Hash Table Collision Handling\n\n## The Problem\n\nImagine you're building a hash table with only **5 slots** (indices 0\u20134). You use a simple hash function: `hash(key) = key % 5`.\n\nYou insert three keys:\n\n- `key = 7` \u2192 `7 % 5 = 2` \u2192 goes into **slot 2**\n- `key = 12` \u2192 `12 % 5 = 2` \u2192 also maps to **slot 2**\n- `key = 17` \u2192 `17 % 5 = 2` \u2192 *still* slot 2!\n\nThis is a **collision** \u2014 two different keys want the same slot. The hash table must resolve this so you can still retrieve every key correctly.\n\n## Strategy 1: Chaining\n\nThe most common approach is **chaining**. Each slot holds a linked list ("
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 43,
+        "prompt_ms": 262.1,
+        "prompt_per_token_ms": 6.095,
+        "prompt_per_second": 164.1,
+        "predicted_n": 192,
+        "predicted_ms": 1720.3,
+        "predicted_per_token_ms": 8.96,
+        "predicted_per_second": 111.6,
+        "draft_n": 255,
+        "draft_n_accepted": 136
+      },
+      "first_token_seconds": 0.2948266000021249,
+      "total_seconds": 1.996795099999872,
+      "streamed_decode_tps": 112.2642524174994,
+      "end_to_end_output_tps": 96.15408210888152,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head).\n    - A hash map provides O(1) key \u2192 node lookups.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass Node(Generic[K, V]):\n    \"\"\"A node in the doubly-linked list used by the LRU cache.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 42,
+        "prompt_ms": 219.8,
+        "prompt_per_token_ms": 5.233,
+        "prompt_per_second": 191.1,
+        "predicted_n": 192,
+        "predicted_ms": 2542.9,
+        "predicted_per_token_ms": 13.244,
+        "predicted_per_second": 75.5,
+        "draft_n": 173,
+        "draft_n_accepted": 74
+      },
+      "first_token_seconds": 0.23847250000108033,
+      "total_seconds": 2.7709563999960665,
+      "streamed_decode_tps": 75.44367000382736,
+      "end_to_end_output_tps": 69.29015555794113,
+      "output": "# The Keeper of Wet Rails\n\nMaren hadn't seen the sun in eleven days.\n\nShe stood on the platform at Glenfhork, the only station on the island's north line, watching rain sheet across the moor in grey curtains. Her boots were soaked through. Her clipboard was ruined. The rails, as always, were perfect\u2014she'd seen to that.\n\nThe island of Soay-Fhionn had fourteen miles of track, a single tunnel, and a population that depended on the 7:15 to Castlegate more than they would ever admit. Maren was the railway's sole engineer, appointed three years ago when the previous one left without explanation. She suspected he'd gone to seek sunlight.\n\nShe walked the line on foot most days, rain or not, running her hand along the rail head, checking gauge with her trusty spirit level. Today the water had shifted ballast near the tunnel mouth. She"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 49,
+        "completion_tokens": 192,
+        "total_tokens": 241,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 49,
+        "prompt_ms": 250.9,
+        "prompt_per_token_ms": 5.12,
+        "prompt_per_second": 195.3,
+        "predicted_n": 192,
+        "predicted_ms": 1539.3,
+        "predicted_per_token_ms": 8.017,
+        "predicted_per_second": 124.7,
+        "draft_n": 229,
+        "draft_n_accepted": 134
+      },
+      "first_token_seconds": 0.274320099997567,
+      "total_seconds": 1.802975400001742,
+      "streamed_decode_tps": 125.06200718370555,
+      "end_to_end_output_tps": 106.49063764254049,
+      "output": "# Hash Table Collision Handling\n\n## The Problem\n\nImagine you're building a hash table with only **5 slots** (indices 0\u20134). You use a simple hash function: `hash(key) = key % 5`.\n\nYou insert three keys:\n\n- `key = 7` \u2192 `7 % 5 = 2` \u2192 goes into **slot 2**\n- `key = 12` \u2192 `12 % 5 = 2` \u2192 also maps to **slot 2**\n- `key = 17` \u2192 `17 % 5 = 2` \u2192 *still* slot 2!\n\nThis is a **collision** \u2014 two different keys want the same slot. The hash table must resolve this so you can still retrieve every key correctly.\n\n## Strategy 1: Chaining\n\nThe most common approach is **chaining**. Each slot holds a linked list ("
+    },
+    {
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 192,
+        "total_tokens": 235,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 43,
+        "prompt_ms": 224.1,
+        "prompt_per_token_ms": 5.212,
+        "prompt_per_second": 191.9,
+        "predicted_n": 192,
+        "predicted_ms": 1637.4,
+        "predicted_per_token_ms": 8.528,
+        "predicted_per_second": 117.3,
+        "draft_n": 255,
+        "draft_n_accepted": 136
+      },
+      "first_token_seconds": 0.24109860000316985,
+      "total_seconds": 1.8684613999939756,
+      "streamed_decode_tps": 117.49963965758134,
+      "end_to_end_output_tps": 102.75834437929467,
+      "output": "# LRU Cache Implementation in Python\n\n## Implementation\n\n```python\n\"\"\"\nLRU (Least Recently Used) Cache Implementation.\n\nAn LRU cache evicts the least recently used item when it reaches capacity.\nBoth `get` and `put` operations must run in O(1) time.\n\nApproach:\n    - A doubly-linked list maintains the usage order (most recent at the head).\n    - A hash map provides O(1) key \u2192 node lookups.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass Node(Generic[K, V]):\n    \"\"\"A node in the doubly-linked list used by the LRU cache.\"\"\"\n\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 42,
+        "completion_tokens": 192,
+        "total_tokens": 234,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "server_timings": {
+        "cache_n": 0,
+        "prompt_n": 42,
+        "prompt_ms": 247.4,
+        "prompt_per_token_ms": 5.89,
+        "prompt_per_second": 169.8,
+        "predicted_n": 192,
+        "predicted_ms": 2180.5,
+        "predicted_per_token_ms": 11.357,
+        "predicted_per_second": 88.1,
+        "draft_n": 173,
+        "draft_n_accepted": 74
+      },
+      "first_token_seconds": 0.28150800000003073,
+      "total_seconds": 2.451179499999853,
+      "streamed_decode_tps": 88.07550367076479,
+      "end_to_end_output_tps": 78.32963681362851,
+      "output": "# The Keeper of Wet Rails\n\nMaren hadn't seen the sun in eleven days.\n\nShe stood on the platform at Glenfhork, the only station on the island's north line, watching rain sheet across the moor in grey curtains. Her boots were soaked through. Her clipboard was ruined. The rails, as always, were perfect\u2014she'd seen to that.\n\nThe island of Soay-Fhionn had fourteen miles of track, a single tunnel, and a population that depended on the 7:15 to Castlegate more than they would ever admit. Maren was the railway's sole engineer, appointed three years ago when the previous one left without explanation. She suspected he'd gone to seek sunlight.\n\nShe walked the line on foot most days, rain or not, running her hand along the rail head, checking gauge with her trusty spirit level. Today the water had shifted ballast near the tunnel mouth. She"
+    }
+  ],
+  "median_streamed_decode_tps": 112.29115116099194
+}

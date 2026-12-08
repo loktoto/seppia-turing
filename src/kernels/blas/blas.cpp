@@ -1,12 +1,14 @@
 #include "kernels/blas/blas.h"
 
 #include "core/cuda/check.h"
+#include "core/cuda/memory.h"
 #include "core/host/check.h"
 #include "core/host/perf.h"
 
 #include <cublasLt.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,13 @@
 #include <utility>
 
 namespace seppia::kernels::blas {
+namespace sm75 {
+void bf16_to_f16_strided(const void* src, int64_t ld_src, void* dst, int rows, int cols,
+                         cudaStream_t stream);
+void f32_to_bf16_strided(const float* src, void* dst, int64_t ld_dst, int rows, int cols,
+                         cudaStream_t stream);
+}  // namespace sm75
+
 namespace {
 
 inline constexpr std::size_t k_max_cached_algos = 1024;
@@ -28,10 +37,47 @@ void check(cublasStatus_t status, const char* what) {
     }
 }
 
+int device_cc(int device) {
+    thread_local int cache[16] = {};
+    if (device >= 0 && device < 16 && cache[device] != 0) return cache[device];
+    int major = 0;
+    int minor = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+    const int cc = major * 10 + minor;
+    if (device >= 0 && device < 16) cache[device] = cc;
+    return cc;
+}
+
+struct Sm75Scratch {
+    static constexpr std::size_t k_slice_bytes = std::size_t{8} << 20;  // 8 MiB each for X, W, Y
+    cuda::DeviceBuffer buffer;
+    int dev = -1;
+    uint8_t* get(int device) {
+        if (!buffer || dev != device) {
+            buffer.reset();
+            buffer = cuda::DeviceBuffer(3 * k_slice_bytes);
+            dev = device;
+        }
+        return static_cast<uint8_t*>(buffer.data());
+    }
+};
+
+Sm75Scratch& sm75_scratch() {
+    static Sm75Scratch s;
+    return s;
+}
+
 cublasLtHandle_t handle() {
     struct SharedHandle {
         cublasLtHandle_t value = nullptr;
-        SharedHandle() { check(cublasLtCreate(&value), "cublasLtCreate"); }
+        SharedHandle() {
+            check(cublasLtCreate(&value), "cublasLtCreate");
+            int dev = 0;
+            if (cudaGetDevice(&dev) == cudaSuccess && device_cc(dev) < 80) {
+                sm75_scratch().get(dev);
+            }
+        }
         ~SharedHandle() {
             if (value != nullptr) cublasLtDestroy(value);
         }
@@ -65,18 +111,6 @@ struct Int8Pin {
     uint32_t stages = 0;
     bool valid = false;
 };
-
-int device_cc(int device) {
-    thread_local int cache[16] = {};
-    if (device >= 0 && device < 16 && cache[device] != 0) return cache[device];
-    int major = 0;
-    int minor = 0;
-    CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
-    CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
-    const int cc = major * 10 + minor;
-    if (device >= 0 && device < 16) cache[device] = cc;
-    return cc;
-}
 
 int64_t tile_grid_count(int m, int n, int tm, int tn) noexcept {
     return static_cast<int64_t>((m + tm - 1) / tm) * static_cast<int64_t>((n + tn - 1) / tn);
@@ -380,6 +414,67 @@ bool run_gemm(const Gemm& g, Stream stream) {
 void bf16_gemm(const void* x, int ldx, const void* w, int ldw, void* y, int ldy, bool y_f32,
                int m, int n, int k, void* workspace, std::size_t workspace_bytes, Stream stream,
                gpu::PrefillGemmPath path, int sms) {
+    if (m == 0 || n == 0 || k == 0) return;
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    if (device_cc(device) < 80) {
+        uint8_t* base = sm75_scratch().get(device);
+        void* buf_x = base;
+        void* buf_w = base + Sm75Scratch::k_slice_bytes;
+        auto* buf_y = reinterpret_cast<float*>(base + 2 * Sm75Scratch::k_slice_bytes);
+        const int max_half = static_cast<int>(Sm75Scratch::k_slice_bytes / 2);
+        const int max_f32 = static_cast<int>(Sm75Scratch::k_slice_bytes / 4);
+        const int tm_cap = std::max(1, std::min(m, max_half / k));
+        const int tn_cap_w = std::max(1, std::min(n, max_half / k));
+        const int64_t s_ldx = ldx > 0 ? ldx : k;
+        const int64_t s_ldw = ldw > 0 ? ldw : k;
+        const int64_t s_ldy = ldy > 0 ? ldy : n;
+        for (int i0 = 0; i0 < m; i0 += tm_cap) {
+            const int tm = std::min(tm_cap, m - i0);
+            const int tn_cap =
+                y_f32 ? tn_cap_w : std::max(1, std::min(tn_cap_w, max_f32 / tm));
+            const auto* x_tile = static_cast<const uint16_t*>(x) + static_cast<int64_t>(i0) * s_ldx;
+            sm75::bf16_to_f16_strided(x_tile, s_ldx, buf_x, tm, k, stream);
+            for (int j0 = 0; j0 < n; j0 += tn_cap) {
+                const int tn = std::min(tn_cap, n - j0);
+                const auto* w_tile =
+                    static_cast<const uint16_t*>(w) + static_cast<int64_t>(j0) * s_ldw;
+                sm75::bf16_to_f16_strided(w_tile, s_ldw, buf_w, tn, k, stream);
+                void* y_dst =
+                    y_f32 ? static_cast<void*>(static_cast<float*>(y) +
+                                               static_cast<int64_t>(i0) * s_ldy + j0)
+                          : static_cast<void*>(buf_y);
+                const int64_t y_ld = y_f32 ? s_ldy : tn;
+                if (!run_gemm(Gemm{.w = buf_w,
+                                   .x = buf_x,
+                                   .y = y_dst,
+                                   .m = tm,
+                                   .n = tn,
+                                   .k = k,
+                                   .ab_type = CUDA_R_16F,
+                                   .cd_type = CUDA_R_32F,
+                                   .compute = CUBLAS_COMPUTE_32F,
+                                   .ldw = k,
+                                   .ldx = k,
+                                   .ldy = y_ld,
+                                   .workspace = workspace,
+                                   .workspace_bytes = workspace_bytes,
+                                   .gemm_path = gpu::PrefillGemmPath::heuristic,
+                                   .sms = sms},
+                              stream)) {
+                    throw std::runtime_error("blas::bf16_gemm(sm75): cuBLASLt has no FP16 algo for " +
+                                             std::to_string(tm) + " x " + std::to_string(tn) +
+                                             " x " + std::to_string(k));
+                }
+                if (!y_f32) {
+                    auto* out_tile = static_cast<uint16_t*>(y) +
+                                     static_cast<int64_t>(i0) * s_ldy + j0;
+                    sm75::f32_to_bf16_strided(buf_y, out_tile, s_ldy, tm, tn, stream);
+                }
+            }
+        }
+        return;
+    }
     if (!run_gemm(Gemm{.w = w,
                        .x = x,
                        .y = y,

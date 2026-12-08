@@ -1,0 +1,39 @@
+{
+  "label": "seppia-sm75-qsa16-256k",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796681711,
+        "owned_by": "seppia",
+        "max_model_len": 262144,
+        "input_modalities": [
+          "text"
+        ]
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 260976,
+        "completion_tokens": 128,
+        "total_tokens": 261104,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 178.40503199999512,
+      "total_seconds": 180.90067979999003,
+      "streamed_decode_tps": 50.89735442370559,
+      "end_to_end_output_tps": 0.7075705859232877,
+      "output": "The archive verification code is **VIOLET-783154**.\n\n---\n\n**How a Warehouse Can Check Incoming Shipments**\n\nA warehouse can implement a systematic incoming shipment verification process to ensure accuracy, security, and operational efficiency. The first step involves cross-referencing the delivery manifest against the purchase order or expected shipment schedule. Staff should confirm that the correct goods, quantities, and destination match the documentation before accepting the delivery.\n\nPhysical inspection is the next critical step. Workers should open crates and examine contents for damage, spoilage, or substitution. Random sampling works for large volumes, but high-value or sensitive",
+      "recall": true,
+      "length_ok": true
+    }
+  ],
+  "median_streamed_decode_tps": 50.89735442370559
+}

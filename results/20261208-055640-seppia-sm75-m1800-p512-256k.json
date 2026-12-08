@@ -1,0 +1,39 @@
+{
+  "label": "seppia-sm75-m1800-p512-256k",
+  "models": {
+    "object": "list",
+    "data": [
+      {
+        "id": "qwen4-35b-a3b-ud-iq4_xs",
+        "object": "model",
+        "created": 1796680581,
+        "owned_by": "seppia",
+        "max_model_len": 262144,
+        "input_modalities": [
+          "text"
+        ]
+      }
+    ]
+  },
+  "results": [
+    {
+      "usage": {
+        "prompt_tokens": 260976,
+        "completion_tokens": 128,
+        "total_tokens": 261104,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "server_timings": null,
+      "first_token_seconds": 252.45966939999198,
+      "total_seconds": 254.91947989999608,
+      "streamed_decode_tps": 51.6512602886198,
+      "end_to_end_output_tps": 0.5021193360751164,
+      "output": "The archive verification code is **VIOLET-783154**.\n\n---\n\n**How a Warehouse Can Check Incoming Shipments**\n\nA warehouse can implement a systematic incoming shipment verification process to ensure accuracy, security, and operational efficiency. The first step involves cross-referencing each delivery against the original purchase order or shipping manifest. Staff should confirm that the correct goods, quantities, and product specifications match what was ordered. Any discrepancies\u2014such as shortfalls, overages, or damaged items\u2014should be documented immediately and reported to the procurement team.\n\nNext, a physical inspection of the goods is essential. This includes",
+      "recall": true,
+      "length_ok": true
+    }
+  ],
+  "median_streamed_decode_tps": 51.6512602886198
+}

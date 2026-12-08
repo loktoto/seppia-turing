@@ -25,7 +25,7 @@ std::size_t per_expert(std::size_t layer_bytes, int experts) noexcept {
 
 Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
           std::size_t resident_bytes, std::size_t budget_bytes,
-          std::optional<std::size_t> host_request_bytes) {
+          std::optional<std::size_t> host_request_bytes, std::size_t max_pin_bytes) {
     Plan p;
     p.experts = experts;
     p.slots.assign(expert_bytes.size(), experts);
@@ -40,10 +40,54 @@ Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
         if (b > 0) per_slot_sum += per_expert(b, experts);
     }
     if (per_slot_sum == 0) return p;
+    const int floor_slots = std::clamp(min_slots, 1, experts - 1);
+
+    // When pinning every MoE layer would exceed the host RAM pin budget (e.g. 32 GB Windows WDDM),
+    // back only a tail subset of layers in pinned RAM while keeping the rest 100% resident in VRAM.
+    if (total > max_pin_bytes) {
+        const std::size_t pin_cap =
+            std::min(max_pin_bytes, std::max(target * 3, std::size_t{2} << 30));
+        std::vector<std::size_t> chosen;
+        std::size_t sub_total = 0;
+        std::size_t sub_per_slot = 0;
+        for (std::size_t idx = expert_bytes.size(); idx-- > 0;) {
+            const std::size_t b = expert_bytes[idx];
+            if (b == 0) continue;
+            if (!chosen.empty() && sub_total + b > pin_cap && sub_total >= target) break;
+            if (sub_total + b > max_pin_bytes && !chosen.empty()) break;
+            chosen.push_back(idx);
+            sub_total += b;
+            sub_per_slot += per_expert(b, experts);
+        }
+        if (sub_per_slot == 0) return p;
+        const std::size_t sub_keep = sub_total > target ? sub_total - target : 0;
+        const int uniform = static_cast<int>(
+            std::min<std::size_t>(sub_keep / sub_per_slot, static_cast<std::size_t>(experts - 1)));
+        std::size_t kept = 0;
+        for (const std::size_t i : chosen) {
+            const std::size_t b = expert_bytes[i];
+            const std::size_t slot_bytes = per_expert(b, experts);
+            int s = uniform;
+            if (uniform < floor_slots) {
+                const std::size_t cost = static_cast<std::size_t>(floor_slots) * slot_bytes;
+                s = kept + cost <= sub_keep ? floor_slots : 0;
+            }
+            p.slots[i] = s;
+            const std::size_t pool = static_cast<std::size_t>(s) * slot_bytes;
+            kept += pool;
+            p.host_bytes += b > pool ? b - pool : 0;
+            if (s == 0) {
+                ++p.host_layers;
+            } else {
+                ++p.cache_layers;
+            }
+        }
+        return p;
+    }
+
     const std::size_t keep = total > target ? total - target : 0;
     const int uniform = static_cast<int>(
         std::min<std::size_t>(keep / per_slot_sum, static_cast<std::size_t>(experts - 1)));
-    const int floor_slots = std::clamp(min_slots, 1, experts - 1);
 
     std::size_t kept = 0;
     for (std::size_t i = 0; i < expert_bytes.size(); ++i) {

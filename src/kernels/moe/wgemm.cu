@@ -964,10 +964,15 @@ __device__ __forceinline__ uint32_t lds_u32_off2(const unsigned char* base, int 
 __device__ __forceinline__ void mma_m16n8k32_s8_bias(int32_t (&d)[4], const uint32_t (&a)[4],
                                                      uint32_t b0, uint32_t b1) {
     constexpr int32_t k_bias = 0x4B400000;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    d[0] = d[1] = d[2] = d[3] = k_bias;
+    mma_m16n8k32_s8(d, a, b0, b1);
+#else
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
                  : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(k_bias));
+#endif
 }
 
 __device__ __forceinline__ uint32_t iq4_lo_to_s8x4(uint32_t q32) {
@@ -1793,8 +1798,11 @@ void run_wgemm_q8(const void* codes, weights::ExpertFormat fmt, weights::GateUpL
 
     const int avg_pairs = (tokens * s.top_k + s.experts - 1) / s.experts;
     const int smem128 = wgemm_q8_smem_bytes(128, fmt);
+    const int smem64 = wgemm_q8_smem_bytes(64, fmt);
     const int tile_m =
-        (tr == 32) ? 32 : ((k_is_up && avg_pairs > 32 && fast_smem_fits(facts, smem128)) ? 128 : 64);
+        (facts.cc() < 80 || tr == 32 || !fast_smem_fits(facts, smem64))
+            ? 32
+            : ((k_is_up && avg_pairs > 32 && fast_smem_fits(facts, smem128)) ? 128 : 64);
     const WgemmQ8Args g{static_cast<const uint8_t*>(codes), a_i8,
                         reinterpret_cast<const float2*>(a_ds), work, out_bf16, s.hidden, s.inter, k};
 
@@ -1903,7 +1911,7 @@ void wgemm_down_fp8(const weights::Expert& expert, const uint8_t* act_fp8, const
 
 bool wgemm_int8_supported(weights::ExpertFormat format, weights::GateUpLayout layout, bool is_up,
                           const gpu::Facts& facts, const Shape& shape) noexcept {
-    if (facts.cc() < 80) return false;
+    if (facts.cc() < 75) return false;
     if (!shape.has_fast_tile()) return false;
     if (is_up && layout != weights::GateUpLayout::interleaved) return false;
     if (format != weights::ExpertFormat::nvfp4) return false;
@@ -1951,13 +1959,13 @@ void wgemm_down_int8(const weights::Expert& expert, const int8_t* act_i8, const 
 
 bool wgemm_q8_supported(weights::ExpertFormat format, weights::GateUpLayout, bool is_up,
                         const gpu::Facts& facts, const Shape& shape) noexcept {
-    if (facts.cc() < 80) return false;
+    if (facts.cc() < 75) return false;
     if (!is_kquant_fast_format(format)) return false;
     const int k = is_up ? shape.hidden : shape.inter;
     const int n = is_up ? (2 * shape.inter) : shape.hidden;
     if (k <= 0 || n <= 0 || (k % 256) != 0 || (n % k_tn) != 0) return false;
     if (format == weights::ExpertFormat::q6_k && (k % 512) != 0) return false;
-    return fast_smem_fits(facts, wgemm_q8_smem_bytes(128, format));
+    return fast_smem_fits(facts, wgemm_q8_smem_bytes(32, format));
 }
 
 void quantize_q8(const uint16_t* x_bf16, int rows, int cols, int8_t* out_i8, float* out_ds,

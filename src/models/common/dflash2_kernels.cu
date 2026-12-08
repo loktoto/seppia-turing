@@ -54,6 +54,19 @@ __device__ __forceinline__ uint32_t i4_pair_to_bf16x2(uint32_t byte_pair) {
     return *reinterpret_cast<const uint32_t*>(&r);
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+// 0x6400|q encodes exact fp16 (1024+q) for q in [0..15]; subtracting 1032 (0x6408) yields exact (q-8) in 1 native HADD2.
+__device__ __forceinline__ uint32_t i4_pair_to_f16x2(uint32_t byte_pair) {
+    const uint32_t packed =
+        (byte_pair & 0x000Fu) | ((byte_pair & 0x00F0u) << 12) | 0x64006400u;
+    const uint32_t bias_bits = 0x64086408u;
+    const __half2 v = *reinterpret_cast<const __half2*>(&packed);
+    const __half2 b = *reinterpret_cast<const __half2*>(&bias_bits);
+    const __half2 r = __hsub2(v, b);
+    return *reinterpret_cast<const uint32_t*>(&r);
+}
+#endif
+
 __device__ __forceinline__ void apply_neox_rope_pair(float x0, float x1, int pair, int64_t pos,
                                                      float neg_2_log_theta_over_d,
                                                      __nv_bfloat16& out0, __nv_bfloat16& out1) {
@@ -209,6 +222,29 @@ int4_gemv_bf16_kernel(const __nv_bfloat16* __restrict__ x, int m,
             for (int s = 0; s < 4; ++s) {
                 const uint4 xv = lx ? __ldg(reinterpret_cast<const uint4*>(x_grp + s * 8))
                                     : make_uint4(0u, 0u, 0u, 0u);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                const bool x_ok = seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.x) &&
+                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.y) &&
+                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.z) &&
+                                  seppia::kernels::sm75_detail::bf16x2_fits_fp16(xv.w);
+                if (__all_sync(0xffffffffu, x_ok)) {
+                    const uint32_t af0[4] = {
+                        i4_pair_to_f16x2(aw[s]), i4_pair_to_f16x2(bw[s]),
+                        i4_pair_to_f16x2(aw[s] >> 8), i4_pair_to_f16x2(bw[s] >> 8),
+                    };
+                    seppia::kernels::mma_m16n8k16_f16(
+                        gacc, af0, seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.x),
+                        seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.y));
+                    const uint32_t af1[4] = {
+                        i4_pair_to_f16x2(aw[s] >> 16), i4_pair_to_f16x2(bw[s] >> 16),
+                        i4_pair_to_f16x2(aw[s] >> 24), i4_pair_to_f16x2(bw[s] >> 24),
+                    };
+                    seppia::kernels::mma_m16n8k16_f16(
+                        gacc, af1, seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.z),
+                        seppia::kernels::sm75_detail::bf16x2_to_f16x2(xv.w));
+                    continue;
+                }
+#endif
                 const uint32_t af0[4] = {
                     i4_pair_to_bf16x2(aw[s]), i4_pair_to_bf16x2(bw[s]),
                     i4_pair_to_bf16x2(aw[s] >> 8), i4_pair_to_bf16x2(bw[s] >> 8),

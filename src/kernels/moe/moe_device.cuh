@@ -273,11 +273,16 @@ __device__ __forceinline__ uint32_t e2m1x4_lut_s8x4(uint32_t u16, uint32_t lut_l
 // d[0..3] = 2x2 s32 output per lane (rows t/4, t/4+8; cols (t%4)*2+{0,1}); a=4x4 s8, b=2x4 s8.
 __device__ __forceinline__ void mma_m16n8k32_s8_z(int32_t (&d)[4], const uint32_t (&a)[4],
                                                   uint32_t b0, uint32_t b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    d[0] = d[1] = d[2] = d[3] = 0;
+    mma_m16n8k32_s8(d, a, b0, b1);
+#else
     const int32_t z = 0;
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
                  : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(z));
+#endif
 }
 
 #if SEPPIA_HAS_BLACKWELL_CVT
@@ -3414,6 +3419,18 @@ __device__ __forceinline__ float dot_sb256_8l_global(const Sb256Dec8L<k_fmt>& de
     }
 }
 
+__device__ __forceinline__ __nv_bfloat162 bf162_fma(__nv_bfloat162 a, __nv_bfloat162 b,
+                                                    __nv_bfloat162 c) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return __hfma2(a, b, c);
+#else
+    const float2 fa = __bfloat1622float2(a);
+    const float2 fb = __bfloat1622float2(b);
+    const float2 fc = __bfloat1622float2(c);
+    return __floats2bfloat162_rn(fmaf(fa.x, fb.x, fc.x), fmaf(fa.y, fb.y, fc.y));
+#endif
+}
+
 __device__ __forceinline__ float dot_q4k_8l_bf16(const Sb256Dec8L<weights::ExpertFormat::q4_k>& dec,
                                                  int sb, int l8, const uint16_t* __restrict__ act_row) {
     const int g = l8 >> 1;
@@ -3443,11 +3460,11 @@ __device__ __forceinline__ float dot_q4k_8l_bf16(const Sb256Dec8L<weights::Exper
         const __nv_bfloat162 b0 = *reinterpret_cast<const __nv_bfloat162*>(&bx0);
         const __nv_bfloat162 b1 = *reinterpret_cast<const __nv_bfloat162*>(&bx1);
         sx0 = __hadd2(sx0, __hadd2(a0, a1));
-        s0 = __hfma2(wl0, a0, s0);
-        s0 = __hfma2(wl1, a1, s0);
+        s0 = bf162_fma(wl0, a0, s0);
+        s0 = bf162_fma(wl1, a1, s0);
         sx1 = __hadd2(sx1, __hadd2(b0, b1));
-        s1 = __hfma2(wh0, b0, s1);
-        s1 = __hfma2(wh1, b1, s1);
+        s1 = bf162_fma(wh0, b0, s1);
+        s1 = bf162_fma(wh1, b1, s1);
     };
     {
         const uint4 x0a = load_ro_u4(act_row + col0);
@@ -3550,11 +3567,11 @@ __device__ __forceinline__ float dot_kquant_8l_bf16(const Sb256Dec8L<k_fmt>& dec
             const __nv_bfloat162 b0 = *reinterpret_cast<const __nv_bfloat162*>(&bx0);
             const __nv_bfloat162 b1 = *reinterpret_cast<const __nv_bfloat162*>(&bx1);
             sx0 = __hadd2(sx0, __hadd2(a0, a1));
-            s0 = __hfma2(wl0, a0, s0);
-            s0 = __hfma2(wl1, a1, s0);
+            s0 = bf162_fma(wl0, a0, s0);
+            s0 = bf162_fma(wl1, a1, s0);
             sx1 = __hadd2(sx1, __hadd2(b0, b1));
-            s1 = __hfma2(wh0, b0, s1);
-            s1 = __hfma2(wh1, b1, s1);
+            s1 = bf162_fma(wh0, b0, s1);
+            s1 = bf162_fma(wh1, b1, s1);
         };
         {
             const uint4 x0a = load_ro_u4(act_row + col0);
@@ -3593,7 +3610,7 @@ __device__ __forceinline__ float dot_kquant_8l_bf16(const Sb256Dec8L<k_fmt>& dec
             const __nv_bfloat162 w1 = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&w1_u), k160);
             const __nv_bfloat162 x0 = *reinterpret_cast<const __nv_bfloat162*>(&x.x);
             const __nv_bfloat162 x1 = *reinterpret_cast<const __nv_bfloat162*>(&x.y);
-            const float2 f = __bfloat1622float2(__hfma2(w1, x1, __hmul2(w0, x0)));
+            const float2 f = __bfloat1622float2(bf162_fma(w1, x1, __hmul2(w0, x0)));
             const uint32_t scp = (sub < 4) ? dec.sc0 : dec.sc1;
             const float sc =
                 static_cast<float>(static_cast<int8_t>((scp >> (8 * (sub & 3))) & 0xFFu));

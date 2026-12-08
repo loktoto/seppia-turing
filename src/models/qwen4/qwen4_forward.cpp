@@ -117,7 +117,7 @@ Qwen4Runtime::QuantAct Qwen4Runtime::prepare_prefill_act(
     QuantAct act{};
     if (x.rows < 64 || x.cols < 256 || (x.cols % 16) != 0) return act;
     const bool use_fp8 = cfg_.facts.has_fp8;
-    const bool use_int8 = !use_fp8 && cfg_.facts.cc_major >= 8 && x.rows >= 256;
+    const bool use_int8 = !use_fp8 && cfg_.facts.cc() >= 75 && x.rows >= 256;
     if (!use_fp8 && !use_int8) return act;
 
     int eligible = 0;
@@ -248,7 +248,7 @@ void Qwen4Runtime::run_linear_bf16(nn::Ctx& c, const weights::Dense& w,
         }
         perf::state().note("fp8_gemm_fallback", "fp8_gemm unsupported; using bf16 linear");
     } else if (can_prefill_int8_sm86(w, x.rows) && !cfg_.facts.has_fp8 &&
-               cfg_.facts.cc_major >= 8) {
+               cfg_.facts.cc() >= 75) {
         auto sc = c.scope();
         const int m_pad = math::align_up(x.rows, 16);
         const int n_pad = math::align_up(w.rows, 16);
@@ -1669,7 +1669,8 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
         if (req.cancel.is_requested()) {
             return PrefillResult{nullptr, done, true};
         }
-        const int n = std::min(chunk_cap, total - done);
+        int n = std::min(chunk_cap, total - done);
+        if (n > 512 && (n % 16) != 0) n = 512;
         const int pos0 = req.start_pos + done;
         ensure_kv_capacity(pos0 + n);
         const std::span<const int32_t> chunk_toks =
@@ -1794,6 +1795,11 @@ PrefillResult Qwen4Runtime::prefill(const PrefillRequest& req, draft::Drafter* d
                                      chunk_toks.end());
         done += n;
         state_->cur_pos = pos0 + n;
+#ifdef _WIN32
+        if (done < total) {
+            CUDA_CHECK(cudaStreamSynchronize(c.stream));  // perf-lint-ok: Bound WDDM work per submission to prevent watchdog resets during long prefill.
+        }
+#endif
     }
 
     if (has_images) {

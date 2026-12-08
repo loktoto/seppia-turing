@@ -1,0 +1,14 @@
+{
+  "engine": "strata",
+  "kv": "int8",
+  "resident": 32768,
+  "prefill": 4096,
+  "reserve": 512,
+  "draft": 3,
+  "io": "mmap",
+  "env": {
+    "STRATA_BF16_TC": "1",
+    "STRATA_PF_FUSED_SM75": "1",
+    "STRATA_PA_V2T": "1"
+  }
+}
