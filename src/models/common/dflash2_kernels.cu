@@ -615,8 +615,7 @@ q6k_topk_mma_kernel(const uint8_t* __restrict__ w_data, const int32_t* __restric
                                   q8_qs + (rg * nblocks + blk_base + sb) * 8 + p * 4 + t))
                             : 0u;
                     int32_t d_int[4] = {0, 0, 0, 0};
-                    const uint32_t a_op[4] = {qa, qb, 0u, 0u};
-                    seppia::kernels::mma_m16n8k32_s8(d_int, a_op, bx, 0u);
+                    seppia::kernels::mma_m16n8k16_s8(d_int, qa, qb, bx);
                     const float ds_a = sm.q.ds[rg][2 * sb + p];
                     const float ds_b = sm.q.ds[rg + 8][2 * sb + p];
                     acc[0] = fmaf(ds_a * xd0, static_cast<float>(d_int[0]), acc[0]);
@@ -654,6 +653,52 @@ q6k_topk_mma_kernel(const uint8_t* __restrict__ w_data, const int32_t* __restric
     q6k_topk_write_stage<M, 128>(sm_vals, sm_ids, top_k, tid, stage_vals, stage_ids);
 }
 
+__device__ __forceinline__ uint4 dflash_ld_slice16_sm75(std::uintptr_t addr, int total_bytes,
+                                                        int vec_idx, uint8_t& slack_out) {
+    const int slack = static_cast<int>(addr & 15u);
+    const auto* aligned = reinterpret_cast<const uint8_t*>(addr & ~std::uintptr_t(15u));
+    const int rem = slack + total_bytes - vec_idx * 16;
+    const int sz = (rem >= 16) ? 16 : (rem > 0 ? rem : 0);
+    slack_out = static_cast<uint8_t>(slack);
+    if (sz == 16) {
+        uint4 r;
+        asm("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+            : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w)
+            : "l"(aligned + vec_idx * 16));
+        return r;
+    }
+    if (sz <= 0) return make_uint4(0u, 0u, 0u, 0u);
+    const uint8_t* s = aligned + vec_idx * 16;
+    uint32_t w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+    if (sz >= 4) {
+        w0 = *reinterpret_cast<const uint32_t*>(s);
+    } else {
+        if (sz >= 2) w0 = *reinterpret_cast<const uint16_t*>(s);
+        if (sz & 1) w0 |= static_cast<uint32_t>(s[sz - 1]) << ((sz - 1) * 8);
+        return make_uint4(w0, 0u, 0u, 0u);
+    }
+    if (sz >= 8) {
+        w1 = *reinterpret_cast<const uint32_t*>(s + 4);
+    } else {
+        const int r = sz - 4;
+        if (r >= 2) w1 = *reinterpret_cast<const uint16_t*>(s + 4);
+        if (r & 1) w1 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+        return make_uint4(w0, w1, 0u, 0u);
+    }
+    if (sz >= 12) {
+        w2 = *reinterpret_cast<const uint32_t*>(s + 8);
+    } else {
+        const int r = sz - 8;
+        if (r >= 2) w2 = *reinterpret_cast<const uint16_t*>(s + 8);
+        if (r & 1) w2 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+        return make_uint4(w0, w1, w2, 0u);
+    }
+    const int r = sz - 12;
+    if (r >= 2) w3 = *reinterpret_cast<const uint16_t*>(s + 12);
+    if (r & 1) w3 |= static_cast<uint32_t>(s[sz - 1]) << ((r - 1) * 8);
+    return make_uint4(w0, w1, w2, w3);
+}
+
 template <int M, int ChunksPerStep, bool Gather, seppia::kernels::l2::Evict Evict>
 __global__ void __launch_bounds__(ChunksPerStep * 128, (ChunksPerStep == 2) ? 4 : 8)
 q6k_topk_mma_cpasync_kernel(const uint8_t* __restrict__ w_data, const int32_t* __restrict__ row_map,
@@ -669,11 +714,16 @@ q6k_topk_mma_cpasync_kernel(const uint8_t* __restrict__ w_data, const int32_t* _
     constexpr int k_u4_row = (k_step_bytes + 14 + 15) / 16;
     // Stride 15 (60 u32 = 28 mod 32) or 29 (116 u32 = 20 mod 32) avoids bank conflicts across rg=0..7.
     constexpr int k_stride = k_u4_row + 1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    constexpr int k_stages = 1;
+#else
+    constexpr int k_stages = 2;
+#endif
 
     union TileSmem {
         struct {
-            uint4 raw[2][k_tile_rows][k_stride];
-            uint8_t off[2][k_tile_rows];
+            uint4 raw[k_stages][k_tile_rows][k_stride];
+            uint8_t off[k_stages][k_tile_rows];
         } q;
         float red[k_warps][M][17];
     };
@@ -746,8 +796,32 @@ q6k_topk_mma_cpasync_kernel(const uint8_t* __restrict__ w_data, const int32_t* _
             seppia::kernels::cp_async_commit();
         };
 
-        if (nsteps > 0) issue_stage(0, 0);
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        for (int step = 0; step < nsteps; ++step) {
+            const std::size_t step_off = static_cast<std::size_t>(step) * k_step_bytes;
+            uint8_t off_a = 0u, off_b = 0u;
+            const uint4 va = dflash_ld_slice16_sm75(base_a + step_off, k_step_bytes, o_a, off_a);
+            uint4 vb = make_uint4(0u, 0u, 0u, 0u);
+            if (has_b) vb = dflash_ld_slice16_sm75(base_b + step_off, k_step_bytes, o_b, off_b);
+            sm.q.raw[0][r_a][o_a] = va;
+            if (o_a == 0) sm.q.off[0][r_a] = off_a;
+            if (has_b) {
+                sm.q.raw[0][r_b][o_b] = vb;
+                if (o_b == 0) sm.q.off[0][r_b] = off_b;
+            }
+            __syncthreads();
+            const uint8_t* pa = reinterpret_cast<const uint8_t*>(sm.q.raw[0][rg]) +
+                                sm.q.off[0][rg] + cip * sizeof(seppia::kernels::BlockQ6_K);
+            const uint8_t* pb = reinterpret_cast<const uint8_t*>(sm.q.raw[0][rg + 8]) +
+                                sm.q.off[0][rg + 8] + cip * sizeof(seppia::kernels::BlockQ6_K);
+            const int blk_base = (step * ChunksPerStep + cip) << 3;
+            seppia::kernels::dense::mma_q6k_smem_block<M>(pa, pb, half, q, rg, t, nblocks, blk_base,
+                                                          q8_qs, load_xd, acc);
+            if (step + 1 < nsteps) __syncthreads();
+        }
+#else
+        if (nsteps > 0) issue_stage(0, 0);
         for (int step = 0; step < nsteps; ++step) {
             const int st = step & 1;
             if (step + 1 < nsteps) {
@@ -767,6 +841,7 @@ q6k_topk_mma_cpasync_kernel(const uint8_t* __restrict__ w_data, const int32_t* _
                                                           q8_qs, load_xd, acc);
             if (step + 2 < nsteps) __syncthreads();
         }
+#endif
 
         const float sum = seppia::kernels::dense::mma_cpasync_reduce_row<M, k_warps>(
             sm.red, acc, tid, warp, rg, t, r0, valid_vocab);

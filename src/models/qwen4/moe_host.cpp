@@ -42,15 +42,16 @@ Plan plan(std::span<const std::size_t> expert_bytes, int experts, int min_slots,
     if (per_slot_sum == 0) return p;
     const int floor_slots = std::clamp(min_slots, 1, experts - 1);
 
-    // When pinning every MoE layer would exceed the host RAM pin budget (e.g. 32 GB Windows WDDM),
-    // back only a tail subset of layers in pinned RAM while keeping the rest 100% resident in VRAM.
     if (total > max_pin_bytes) {
         const std::size_t pin_cap =
             std::min(max_pin_bytes, std::max(target * 3, std::size_t{2} << 30));
         std::vector<std::size_t> chosen;
         std::size_t sub_total = 0;
         std::size_t sub_per_slot = 0;
-        for (std::size_t idx = expert_bytes.size(); idx-- > 0;) {
+        const bool uniform_layers = std::all_of(expert_bytes.begin(), expert_bytes.end(),
+            [&](std::size_t bytes) { return bytes == expert_bytes.front(); });
+        for (std::size_t i = 0; i < expert_bytes.size(); ++i) {
+            const std::size_t idx = uniform_layers ? i : expert_bytes.size() - 1 - i;
             const std::size_t b = expert_bytes[idx];
             if (b == 0) continue;
             if (!chosen.empty() && sub_total + b > pin_cap && sub_total >= target) break;

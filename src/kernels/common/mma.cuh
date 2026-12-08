@@ -227,7 +227,9 @@ __device__ __forceinline__ void cp_async16(uint32_t smem_dst, const void* gmem_s
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
     uint4 v = make_uint4(0u, 0u, 0u, 0u);
     if (src_bytes >= 16) {
-        v = *static_cast<const uint4*>(gmem_src);
+        asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                     : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+                     : "l"(gmem_src));
     } else if (src_bytes > 0) {
         const auto* s = static_cast<const uint8_t*>(gmem_src);
         uint32_t w[4] = {0u, 0u, 0u, 0u};

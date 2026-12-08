@@ -1213,6 +1213,19 @@ struct ResidencyPlan {
     moe_host::Plan plan{};
     int floor_slots = 0;
     bool elastic_full = false;
+    std::vector<uint8_t> elastic_layers;
+
+    bool is_elastic(int il) const noexcept {
+        if (elastic_full) return true;
+        return il >= 0 && static_cast<std::size_t>(il) < elastic_layers.size() &&
+               elastic_layers[static_cast<std::size_t>(il)] != 0;
+    }
+    int elastic_count(int num_layers) const noexcept {
+        if (elastic_full) return num_layers;
+        int n = 0;
+        for (uint8_t v : elastic_layers) n += (v != 0);
+        return n;
+    }
 };
 
 ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
@@ -1349,25 +1362,50 @@ ResidencyPlan plan_moe_residency(const checkpoint::Bundle& bundle, bool is_gguf,
     moe_host::Plan p = moe_host::plan(layer_expert_bytes, experts, min_slots, resident_est,
                                       cfg.vram_budget_bytes, cfg.moe_host_bytes, max_pin_bytes);
     bool elastic_full = false;
+    std::vector<uint8_t> elastic_layers;
     if (kv_grow_active && p.cache_layers == 0 && p.host_layers == 0 &&
         !cfg.moe_host_bytes.has_value()) {
-        const std::size_t full_resident_est = moe_host::reserve_bytes(
-            non_expert_bytes, kv_est_bytes(cfg.profile.ctx.tokens), cfg.enable_spec);
+        const std::size_t full_kv = kv_est_bytes(cfg.profile.ctx.tokens);
+        const std::size_t init_kv = kv_est_bytes(ctx_est);
+        const std::size_t kv_delta = full_kv > init_kv ? (full_kv - init_kv) : 0;
+        const std::size_t full_resident_est =
+            moe_host::reserve_bytes(non_expert_bytes, full_kv, cfg.enable_spec);
         const moe_host::Plan full_p =
             moe_host::plan(layer_expert_bytes, experts, min_slots, full_resident_est,
-                           cfg.vram_budget_bytes, std::nullopt);
-        if (full_p.cache_layers > 0 || full_p.host_layers > 0) {
-            std::size_t total_expert_bytes = 0;
-            for (const std::size_t b : layer_expert_bytes) total_expert_bytes += b;
+                           cfg.vram_budget_bytes, std::nullopt, max_pin_bytes);
+        std::size_t total_expert_bytes = 0;
+        for (const std::size_t b : layer_expert_bytes) total_expert_bytes += b;
+        const bool need_valve = (full_p.cache_layers > 0 || full_p.host_layers > 0) ||
+                                (cfg.vram_budget_bytes > 0 && kv_delta > 0 &&
+                                 full_resident_est + total_expert_bytes + (std::size_t{512} << 20) >
+                                     cfg.vram_budget_bytes);
+        if (need_valve) {
             constexpr std::size_t k_pin_headroom_bytes = std::size_t{4} << 30;
-            const std::size_t pin_limit = os::host_pin_limit_bytes();
             if (pin_limit > k_pin_headroom_bytes &&
                 total_expert_bytes <= pin_limit - k_pin_headroom_bytes) {
                 elastic_full = true;
+            } else if (max_pin_bytes > 0 && experts > min_slots) {
+                // Back only the subset of layers needed to cover 256K KV growth + 512 MiB headroom
+                // with 256/256 VRAM slots (0% misses until grow_kv_mapped actually needs VRAM).
+                const std::size_t need_reclaim =
+                    std::max(full_p.host_bytes, kv_delta) + (std::size_t{512} << 20);
+                elastic_layers.assign(static_cast<std::size_t>(num_layers), 0);
+                std::size_t pinned = 0;
+                std::size_t reclaimable = 0;
+                for (int il = 0; il < num_layers; ++il) {
+                    const std::size_t b = layer_expert_bytes[static_cast<std::size_t>(il)];
+                    if (b == 0) continue;
+                    if (pinned + b > max_pin_bytes) break;
+                    elastic_layers[static_cast<std::size_t>(il)] = 1;
+                    pinned += b;
+                    reclaimable += (b * static_cast<std::size_t>(experts - min_slots)) /
+                                   static_cast<std::size_t>(experts);
+                    if (reclaimable >= need_reclaim) break;
+                }
             }
         }
     }
-    return ResidencyPlan{std::move(p), min_slots, elastic_full};
+    return ResidencyPlan{std::move(p), min_slots, elastic_full, std::move(elastic_layers)};
 }
 
 std::size_t pinned_bytes(const std::vector<cuda::PinnedHost>& pool, const void* dev) noexcept {
@@ -1452,8 +1490,10 @@ void build_caches(Weights& w, const ResidencyPlan& residency, int experts, Strea
     int slots = 0;
     w.moe_cache_planes.reserve(w.layers.size() * 2);
     for (std::size_t il = 0; il < w.layers.size(); ++il) {
-        if (!plan.is_cached(static_cast<int>(il)) && !residency.elastic_full) continue;
-        const int layer_slots = residency.elastic_full ? experts : plan.slots[il];
+        const int layer_i = static_cast<int>(il);
+        const bool is_el = residency.is_elastic(layer_i);
+        if (!plan.is_cached(layer_i) && !is_el) continue;
+        const int layer_slots = is_el ? experts : plan.slots[il];
         const std::size_t b =
             cache_layer(w, w.layers[il], experts, layer_slots, residency.floor_slots, stream);
         if (b == 0) {
@@ -1644,8 +1684,9 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
     const moe_host::Plan& moe_plan = residency.plan;
     w->moe_host_layers = moe_plan.host_layers;
     w->moe_host_bytes = moe_plan.host_bytes;
+    const int elastic_cnt = residency.elastic_count(model.num_layers);
     const int backed_layers =
-        residency.elastic_full ? model.num_layers : (moe_plan.host_layers + moe_plan.cache_layers);
+        elastic_cnt > 0 ? elastic_cnt : (moe_plan.host_layers + moe_plan.cache_layers);
     if (backed_layers > 0) {
         w->moe_pinned.reserve(static_cast<std::size_t>(backed_layers) * 4);
     }
@@ -1812,7 +1853,7 @@ std::unique_ptr<Weights> load_weights(const RuntimeConfig& cfg, const ModelConfi
         }
 
         std::vector<cuda::PinnedHost>* host_pool =
-            (moe_plan.is_host(il) || moe_plan.is_cached(il) || residency.elastic_full)
+            (moe_plan.is_host(il) || moe_plan.is_cached(il) || residency.is_elastic(il))
                 ? &w->moe_pinned
                 : nullptr;
         if (ld.is_gguf()) {

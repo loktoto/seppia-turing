@@ -345,22 +345,17 @@ moe_up_q8_multi_cpasync_kernel(const uint16_t* __restrict__ x, const int32_t* __
             const int mi = bi / k_blocks;
             const int b = bi - mi * k_blocks;
             const uint4 v = load_ro_u4(x + static_cast<std::size_t>(mi) * kH + b * 32 + t * 8);
-            __nv_bfloat162 vm = __hmax2(__habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.x)),
-                                        __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.y)));
-            vm = __hmax2(vm, __hmax2(__habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.z)),
-                                     __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.w))));
-            const float2 fm = __bfloat1622float2(vm);
-            float amax = fmaxf(fm.x, fm.y);
+            float xf[8];
+            unpack_bf16x8(v, xf);
+            float amax =
+                fmaxf(fmaxf(fmaxf(fabsf(xf[0]), fabsf(xf[1])), fmaxf(fabsf(xf[2]), fabsf(xf[3]))),
+                      fmaxf(fmaxf(fabsf(xf[4]), fabsf(xf[5])), fmaxf(fabsf(xf[6]), fabsf(xf[7]))));
             amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 2));
             amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 1));
             const float d = amax * (1.0f / 127.0f);
             const float inv_d = amax > 0.0f ? (127.0f * __frcp_rn(amax)) : 0.0f;
-            const float2 f0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.x));
-            const float2 f1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.y));
-            const float2 f2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.z));
-            const float2 f3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.w));
-            const int32_t q0 = static_cast<int32_t>(f32x4_to_i8x4(f0.x, f0.y, f1.x, f1.y, inv_d));
-            const int32_t q1 = static_cast<int32_t>(f32x4_to_i8x4(f2.x, f2.y, f3.x, f3.y, inv_d));
+            const int32_t q0 = static_cast<int32_t>(f32x4_to_i8x4(xf[0], xf[1], xf[2], xf[3], inv_d));
+            const int32_t q1 = static_cast<int32_t>(f32x4_to_i8x4(xf[4], xf[5], xf[6], xf[7], inv_d));
             const int32_t peer0 = __shfl_xor_sync(gmask, q0, 1);
             const int32_t peer1 = __shfl_xor_sync(gmask, q1, 1);
             if ((t & 1) == 0) {
@@ -447,17 +442,224 @@ moe_up_q8_multi_cpasync_kernel(const uint16_t* __restrict__ x, const int32_t* __
     pdl_trigger();
 }
 
+__device__ __forceinline__ uint2 ld_cg_u2_gmem(const void* ptr) {
+    uint2 r;
+    asm volatile("ld.global.cg.v2.u32 {%0,%1}, [%2];" : "=r"(r.x), "=r"(r.y) : "l"(ptr));
+    return r;
+}
+
+__device__ __forceinline__ void decode_row_iq4xs_gmem(
+    const uint8_t* row_ptr, int sb_a, int sb_b, int l8, int sb_base_lane,
+    DecodedHalfRow<weights::ExpertFormat::iq4_xs>& da,
+    DecodedHalfRow<weights::ExpertFormat::iq4_xs>& db) {
+    const auto* ba = reinterpret_cast<const uint32_t*>(row_ptr + sb_a * 136);
+    const auto* bb = reinterpret_cast<const uint32_t*>(row_ptr + sb_b * 136);
+    uint2 ha = make_uint2(0u, 0u);
+    uint2 hb = make_uint2(0u, 0u);
+    if (l8 == 0) {
+        ha = ld_cg_u2_gmem(ba);
+        hb = ld_cg_u2_gmem(bb);
+    }
+    const uint2 qa01 = ld_cg_u2_gmem(ba + 2 + 4 * l8);
+    const uint2 qa23 = ld_cg_u2_gmem(ba + 4 + 4 * l8);
+    const uint2 qb01 = ld_cg_u2_gmem(bb + 2 + 4 * l8);
+    const uint2 qb23 = ld_cg_u2_gmem(bb + 4 + 4 * l8);
+
+    const uint32_t hxa = __shfl_sync(0xFFFFFFFFu, ha.x, sb_base_lane);
+    const uint32_t hya = __shfl_sync(0xFFFFFFFFu, ha.y, sb_base_lane);
+    const uint32_t hxb = __shfl_sync(0xFFFFFFFFu, hb.x, sb_base_lane);
+    const uint32_t hyb = __shfl_sync(0xFFFFFFFFu, hb.y, sb_base_lane);
+
+    const float fa = quant_f16_to_f32(static_cast<uint16_t>(hxa & 0xFFFFu));
+    const int lsa =
+        static_cast<int>(((hya >> (4 * l8)) & 0x0Fu) | ((((hxa >> 16) >> (2 * l8)) & 3u) << 4));
+    da.d = fa * static_cast<float>(lsa - 32);
+    da.mn = 0.0f;
+    da.w[0] = iq4nl_decode4_nibbles(qa01.x & 0x0F0F0F0Fu);
+    da.w[1] = iq4nl_decode4_nibbles(qa01.y & 0x0F0F0F0Fu);
+    da.w[2] = iq4nl_decode4_nibbles(qa23.x & 0x0F0F0F0Fu);
+    da.w[3] = iq4nl_decode4_nibbles(qa23.y & 0x0F0F0F0Fu);
+    da.w[4] = iq4nl_decode4_nibbles((qa01.x >> 4) & 0x0F0F0F0Fu);
+    da.w[5] = iq4nl_decode4_nibbles((qa01.y >> 4) & 0x0F0F0F0Fu);
+    da.w[6] = iq4nl_decode4_nibbles((qa23.x >> 4) & 0x0F0F0F0Fu);
+    da.w[7] = iq4nl_decode4_nibbles((qa23.y >> 4) & 0x0F0F0F0Fu);
+
+    const float fb = quant_f16_to_f32(static_cast<uint16_t>(hxb & 0xFFFFu));
+    const int lsb =
+        static_cast<int>(((hyb >> (4 * l8)) & 0x0Fu) | ((((hxb >> 16) >> (2 * l8)) & 3u) << 4));
+    db.d = fb * static_cast<float>(lsb - 32);
+    db.mn = 0.0f;
+    db.w[0] = iq4nl_decode4_nibbles(qb01.x & 0x0F0F0F0Fu);
+    db.w[1] = iq4nl_decode4_nibbles(qb01.y & 0x0F0F0F0Fu);
+    db.w[2] = iq4nl_decode4_nibbles(qb23.x & 0x0F0F0F0Fu);
+    db.w[3] = iq4nl_decode4_nibbles(qb23.y & 0x0F0F0F0Fu);
+    db.w[4] = iq4nl_decode4_nibbles((qb01.x >> 4) & 0x0F0F0F0Fu);
+    db.w[5] = iq4nl_decode4_nibbles((qb01.y >> 4) & 0x0F0F0F0Fu);
+    db.w[6] = iq4nl_decode4_nibbles((qb23.x >> 4) & 0x0F0F0F0Fu);
+    db.w[7] = iq4nl_decode4_nibbles((qb23.y >> 4) & 0x0F0F0F0Fu);
+}
+
+// Turing (sm_75) direct global IQ4_XS kernel: eliminates 22 KB s_w SMEM bounce so 2x512-thread CTAs
+// run per SM (100% occupancy, 1 wave for sms*2 CTAs) with pipelined L2-only (.cg) coalesced loads.
+template <int kH, int kI, int kExperts, bool k_split, bool k_softcap>
+__global__ void __launch_bounds__(512, 2)
+moe_up_q8_multi_direct_iq4xs_sm75_kernel(const uint16_t* __restrict__ x,
+                                         const int32_t* __restrict__ idx,
+                                         const uint8_t* __restrict__ w, int m,
+                                         uint16_t* __restrict__ out) {
+    static_assert(kH == 2048);
+    constexpr int k_warps = 16;
+    constexpr int k_blocks = kH / 32;
+    constexpr std::size_t k_rb = expert_row_bytes(weights::ExpertFormat::iq4_xs, kH);
+
+    __shared__ int4 q_qs[k_max_m][132];
+    __shared__ float q_d[k_max_m][k_blocks];
+    __shared__ float s_gate[k_warps][k_max_m];
+    __shared__ int uexp[k_topk * k_max_m];
+    __shared__ uint64_t umask[k_topk * k_max_m];
+    __shared__ int nuniq;
+
+    const int tid = static_cast<int>(threadIdx.x);
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    const int sb_a = lane >> 3;
+    const int sb_b = 4 + sb_a;
+    const int l8 = lane & 7;
+    const int sb_base_lane = lane & ~7;
+
+    if (warp == 0) {
+        auto* first_lo_slot = reinterpret_cast<uint8_t*>(q_qs[0]);
+        auto* hi_for_lo = reinterpret_cast<uint32_t*>(q_qs[1]);
+        compact_unique_warp0<kExperts>(idx, m * k_topk, uexp, umask, &nuniq, first_lo_slot,
+                                       hi_for_lo);
+    }
+    __syncthreads();
+
+    {
+        const int grp = tid >> 2;
+        const int t = tid & 3;
+        const uint32_t gmask = 0xFu << ((tid & 31) & ~3);
+        const int total = m * k_blocks;
+        for (int bi = grp; bi < total; bi += k_warps * 8) {
+            const int mi = bi / k_blocks;
+            const int b = bi - mi * k_blocks;
+            const uint4 v = load_ro_u4(x + static_cast<std::size_t>(mi) * kH + b * 32 + t * 8);
+            float xf[8];
+            unpack_bf16x8(v, xf);
+            float amax =
+                fmaxf(fmaxf(fmaxf(fabsf(xf[0]), fabsf(xf[1])), fmaxf(fabsf(xf[2]), fabsf(xf[3]))),
+                      fmaxf(fmaxf(fabsf(xf[4]), fabsf(xf[5])), fmaxf(fabsf(xf[6]), fabsf(xf[7]))));
+            amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 2));
+            amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 1));
+            const float d = amax * (1.0f / 127.0f);
+            const float inv_d = amax > 0.0f ? (127.0f * __frcp_rn(amax)) : 0.0f;
+            const int32_t q0 = static_cast<int32_t>(f32x4_to_i8x4(xf[0], xf[1], xf[2], xf[3], inv_d));
+            const int32_t q1 = static_cast<int32_t>(f32x4_to_i8x4(xf[4], xf[5], xf[6], xf[7], inv_d));
+            const int32_t peer0 = __shfl_xor_sync(gmask, q0, 1);
+            const int32_t peer1 = __shfl_xor_sync(gmask, q1, 1);
+            if ((t & 1) == 0) {
+                q_qs[mi][(t >> 1) * 68 + b] = make_int4(q0, q1, peer0, peer1);
+            }
+            if (t == 0) q_d[mi][b] = d;
+        }
+    }
+    __syncthreads();
+
+    const int total_tasks = nuniq * kI;
+    const int ncta = static_cast<int>(gridDim.x);
+    const int cid = static_cast<int>(blockIdx.x);
+    const int stride = ncta * k_warps;
+
+    auto task_for_round = [&](int base) -> int {
+        const int rem = total_tasks - base;
+        if (rem >= stride) return base + cid * k_warps + warp;
+        const int per_cta = rem / ncta;
+        const int extra = rem - per_cta * ncta;
+        const int cta_cnt = per_cta + (cid < extra ? 1 : 0);
+        if (warp >= cta_cnt) return total_tasks;
+        return base + cid * per_cta + (cid < extra ? cid : extra) + warp;
+    };
+
+    auto warp_sum = [](float v) {
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xFFFFFFFFu, v, off);
+        return v;
+    };
+
+    for (int base = 0; base < total_tasks; base += stride) {
+        const int task = task_for_round(base);
+        if (task >= total_tasks) break;
+        const int u = task / kI;
+        const int col = task - u * kI;
+        const std::size_t ebase = static_cast<std::size_t>(uexp[u]) * (2 * kI);
+        const std::size_t gr = k_split ? (ebase + col) : (ebase + 2 * col);
+        const std::size_t ur = k_split ? (ebase + kI + col) : (ebase + 2 * col + 1);
+        const uint64_t mask = umask[u];
+
+        {
+            DecodedHalfRow<weights::ExpertFormat::iq4_xs> ga, gb;
+            decode_row_iq4xs_gmem(w + gr * k_rb, sb_a, sb_b, l8, sb_base_lane, ga, gb);
+            uint64_t m_rem = mask;
+            while (m_rem != 0ull) {
+                const int mi = (__ffsll(static_cast<long long>(m_rem)) - 1) >> 3;
+                m_rem &= ~(0xFFull << (8 * mi));
+                float acc = dot_half_lane<weights::ExpertFormat::iq4_xs>(
+                    ga, q_qs[mi][lane], q_qs[mi][68 + lane], q_d[mi][lane], 0);
+                acc += dot_half_lane<weights::ExpertFormat::iq4_xs>(
+                    gb, q_qs[mi][32 + lane], q_qs[mi][100 + lane], q_d[mi][32 + lane], 0);
+                const float dg = warp_sum(acc);
+                if (lane == 0) s_gate[warp][mi] = dg;
+            }
+        }
+        {
+            DecodedHalfRow<weights::ExpertFormat::iq4_xs> ua, ub;
+            decode_row_iq4xs_gmem(w + ur * k_rb, sb_a, sb_b, l8, sb_base_lane, ua, ub);
+            uint64_t m_rem = mask;
+            while (m_rem != 0ull) {
+                const int mi = (__ffsll(static_cast<long long>(m_rem)) - 1) >> 3;
+                m_rem &= ~(0xFFull << (8 * mi));
+                float acc = dot_half_lane<weights::ExpertFormat::iq4_xs>(
+                    ua, q_qs[mi][lane], q_qs[mi][68 + lane], q_d[mi][lane], 0);
+                acc += dot_half_lane<weights::ExpertFormat::iq4_xs>(
+                    ub, q_qs[mi][32 + lane], q_qs[mi][100 + lane], q_d[mi][32 + lane], 0);
+                const float du = warp_sum(acc);
+                if (lane == 0) {
+                    const uint16_t bits =
+                        f32_to_bf16_bits(swiglu_act<k_softcap>(s_gate[warp][mi], du));
+                    uint32_t km = static_cast<uint32_t>((mask >> (8 * mi)) & 0xFFu);
+                    while (km != 0u) {
+                        const int k = __ffs(km) - 1;
+                        km &= km - 1u;
+                        out[(static_cast<std::size_t>(mi) * k_topk + k) * kI + col] = bits;
+                    }
+                }
+            }
+        }
+    }
+}
+
 template <int kH, int kI, int kExperts, weights::ExpertFormat k_fmt, bool k_split, bool k_softcap,
           l2::Evict E>
 void launch_up_q8_multi_cpasync(const uint16_t* x_bf16, const int32_t* idx, const uint8_t* w,
                                 int m, const gpu::Facts& facts, bool enable_pdl, uint16_t* out_bf16,
                                 Stream stream) {
+    const int sms = facts.sms > 0 ? facts.sms : 128;
+    const int max_tasks = m * k_topk * kI;
+    if constexpr (k_fmt == weights::ExpertFormat::iq4_xs) {
+        if (facts.cc() < 80) {
+            constexpr auto k_fn =
+                moe_up_q8_multi_direct_iq4xs_sm75_kernel<kH, kI, kExperts, k_split, k_softcap>;
+            constexpr int k_warps = 16;
+            const int grid_x = std::min(sms * 2, (max_tasks + k_warps - 1) / k_warps);
+            CUDA_CHECK(pdl_launch(k_fn, dim3(grid_x), dim3(k_warps * 32), 0, stream, enable_pdl,
+                                  x_bf16, idx, w, m, out_bf16));
+            return;
+        }
+    }
     constexpr auto k_fn =
         moe_up_q8_multi_cpasync_kernel<kH, kI, kExperts, k_fmt, k_split, k_softcap, E>;
     set_smem_carveout_once<k_fn>(100);
     constexpr int k_warps = k_up_cpasync_warps<k_fmt>;
-    const int sms = facts.sms > 0 ? facts.sms : 128;
-    const int max_tasks = m * k_topk * kI;
     const int grid_x = std::min(sms * 2, (max_tasks + k_warps - 1) / k_warps);
     CUDA_CHECK(pdl_launch(k_fn, dim3(grid_x), dim3(k_warps * 32), 0, stream, enable_pdl, x_bf16,
                           idx, w, m, out_bf16));

@@ -83,6 +83,8 @@ budget and is paging over PCIe. Lower `--moe-host-mb` or `--prefill-chunk`. See
 |---|---|---|
 | `profile.json` | Seppia `sm_75` | shipped daily driver: seal2 + hybrid DFlash2/Suffix, 256K, 1,500 MB host |
 | `profile-seppia.json` | Seppia `sm_75` | explicit alias |
+| `profile-turing-r2.json` | Seppia `sm_75` | Opt-in adaptive profile for modified 22 GiB cards |
+| `profile-turing-r2-strict.json` | Seppia `sm_75` | Same budget with `min_confidence: 0`; scoped text comparison |
 | `profile-strata.json` | Strata Hybrid | comparison engine |
 | `profile-mtp.json` | Strata MTP-3 | 256K needle specialist |
 | `profile-dflash2.json` | nInfer | comparison engine |

@@ -461,22 +461,16 @@ quantize_q8_mma_u4_kernel(const uint16_t* __restrict__ act, int nslots, uint32_t
     const uint32_t gmask = 0xFu << ((static_cast<int>(threadIdx.x) & 31) & ~3);
     const uint4 v =
         __ldg(reinterpret_cast<const uint4*>(act + static_cast<std::size_t>(blk) * 32 + t * 8));
-    __nv_bfloat162 vm = __hmax2(__habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.x)),
-                                __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.y)));
-    vm = __hmax2(vm, __hmax2(__habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.z)),
-                             __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.w))));
-    const float2 fm = __bfloat1622float2(vm);
-    float amax = fmaxf(fm.x, fm.y);
+    float xf[8];
+    unpack_bf16x8(v, xf);
+    float amax = fmaxf(fmaxf(fmaxf(fabsf(xf[0]), fabsf(xf[1])), fmaxf(fabsf(xf[2]), fabsf(xf[3]))),
+                       fmaxf(fmaxf(fabsf(xf[4]), fabsf(xf[5])), fmaxf(fabsf(xf[6]), fabsf(xf[7]))));
     amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 2));
     amax = fmaxf(amax, __shfl_xor_sync(gmask, amax, 1));
     const float d = amax * (1.0f / 127.0f);
     const float inv_d = (amax > 0.0f) ? (127.0f * __frcp_rn(amax)) : 0.0f;
-    const float2 f0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.x));
-    const float2 f1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.y));
-    const float2 f2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.z));
-    const float2 f3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&v.w));
-    const uint32_t q0 = f32x4_to_i8x4(f0.x, f0.y, f1.x, f1.y, inv_d);
-    const uint32_t q1 = f32x4_to_i8x4(f2.x, f2.y, f3.x, f3.y, inv_d);
+    const uint32_t q0 = f32x4_to_i8x4(xf[0], xf[1], xf[2], xf[3], inv_d);
+    const uint32_t q1 = f32x4_to_i8x4(xf[4], xf[5], xf[6], xf[7], inv_d);
     qs[static_cast<std::size_t>(blk) * 8 + t * 2] = q0;
     qs[static_cast<std::size_t>(blk) * 8 + t * 2 + 1] = q1;
     int sq = __dp4a(static_cast<int32_t>(q0), 0x01010101,
@@ -509,7 +503,12 @@ moe_down_q4k_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs, const float2* _
     __shared__ int nuniq;
     __shared__ float wred[k_warps][k_max_m][k_rows];
     __shared__ float sbuf[k_max_m][k_rows];
-    alignas(16) __shared__ uint4 s_w[k_warps][2][k_sb_u4];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    constexpr int k_stages = 1;
+#else
+    constexpr int k_stages = 2;
+#endif
+    alignas(16) __shared__ uint4 s_w[k_warps][k_stages][k_sb_u4];
 
     const int tid = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5;
@@ -561,13 +560,20 @@ moe_down_q4k_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs, const float2* _
     float out_r0[2] = {0.0f, 0.0f};
     float out_r1[2] = {0.0f, 0.0f};
 
+#if !(defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800)
     if (warp < u_count) issue_sb(warp, 0, 0);
+#endif
 
 #pragma unroll 1
     for (int u = warp; u < u_count; u += k_warps) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        issue_sb(u, 0, 0);
+        __syncwarp();
+#else
         issue_sb(u, 1, 1);
         cp_async_wait<1>();
         __syncwarp();
+#endif
 
         const uint64_t mask = umask[u];
         const uint32_t m_g = static_cast<uint32_t>((mask >> (8 * g)) & 0xFFu);
@@ -626,6 +632,12 @@ moe_down_q4k_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs, const float2* _
 
         run_sb(0, 0);
         __syncwarp();
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        issue_sb(u, 1, 0);
+        __syncwarp();
+        run_sb(1, 0);
+        __syncwarp();
+#else
         const int next_u = u + k_warps;
         if (next_u < u_count) {
             issue_sb(next_u, 0, 0);
@@ -636,6 +648,7 @@ moe_down_q4k_s8_sb_db_kernel(const uint32_t* __restrict__ q8_qs, const float2* _
         __syncwarp();
         run_sb(1, 1);
         __syncwarp();
+#endif
 
         if (sl_c0 >= 0) {
             const float w0 = swts[sl_c0];

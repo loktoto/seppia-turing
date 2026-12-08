@@ -975,6 +975,13 @@ __device__ __forceinline__ void mma_m16n8k32_s8_bias(int32_t (&d)[4], const uint
 #endif
 }
 
+__device__ __forceinline__ void mma_m16n8k16_s8_bias(int32_t (&d)[4], uint32_t a0, uint32_t a1,
+                                                     uint32_t b) {
+    constexpr int32_t k_bias = 0x4B400000;
+    d[0] = d[1] = d[2] = d[3] = k_bias;
+    mma_m16n8k16_s8(d, a0, a1, b);
+}
+
 __device__ __forceinline__ uint32_t iq4_lo_to_s8x4(uint32_t q32) {
     const uint32_t p = (q32 & 0x000F000Fu) | ((q32 >> 4) & 0x00F000F0u);
     return iq4nl_sel_to_s8x4(prmt(p, 0u, 0x4420u));
@@ -1280,7 +1287,11 @@ __device__ __forceinline__ void run_q8_stage(const unsigned char* ws, uint32_t a
                 int32_t t[4];
                 if constexpr (k_fmt == weights::ExpertFormat::q6_k) {
                     // Q6_K splits each 32-elem subblock into two 16-elem scales (b0=k[0..15], b1=k[16..31]).
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    mma_m16n8k16_s8_bias(t, ac[0], ac[1], b0[nt]);
+#else
                     mma_m16n8k32_s8_bias(t, ac, b0[nt], 0u);
+#endif
                     acc[mt][nt][0] = fmaf(__uint_as_float(static_cast<uint32_t>(t[0])) - 12582912.0f,
                                           dw[nt][0] * ar0.x, acc[mt][nt][0]);
                     acc[mt][nt][1] = fmaf(__uint_as_float(static_cast<uint32_t>(t[1])) - 12582912.0f,
@@ -1289,7 +1300,11 @@ __device__ __forceinline__ void run_q8_stage(const unsigned char* ws, uint32_t a
                                           dw[nt][0] * ar8.x, acc[mt][nt][2]);
                     acc[mt][nt][3] = fmaf(__uint_as_float(static_cast<uint32_t>(t[3])) - 12582912.0f,
                                           dw[nt][1] * ar8.x, acc[mt][nt][3]);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    mma_m16n8k16_s8_bias(t, ac[2], ac[3], b1[nt]);
+#else
                     mma_m16n8k32_s8_bias(t, ac, 0u, b1[nt]);
+#endif
                     acc[mt][nt][0] = fmaf(__uint_as_float(static_cast<uint32_t>(t[0])) - 12582912.0f,
                                           mw[nt][0] * ar0.x, acc[mt][nt][0]);
                     acc[mt][nt][1] = fmaf(__uint_as_float(static_cast<uint32_t>(t[1])) - 12582912.0f,
