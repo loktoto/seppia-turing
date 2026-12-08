@@ -260,6 +260,7 @@ docs/
   BENCHMARKS.md          full tables, methodology, roofline math
   TUNING.md              VRAM cliff, MoE cache, prefill, drafter settings
   CONVERSATION_LOG.md    chronological engineering log (what we tried, what broke)
+  TURING-VALIDATION.md   reproducibility checklist and preview-vs-main verification
   STRATA_SM75.md         the separate Strata comparison build and its 64 KiB GDN fix
 harness/                 launchers, profiles, measure.py, local.py, VRAM tracing
 results/                 raw benchmark JSON from the runs in this README
